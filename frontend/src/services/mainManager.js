@@ -39,7 +39,7 @@ initWorkspace(); updateComponent();
 dashboard = new Dashboard({ getProject: () => getLastProject() });
 setView(initialView(), { replace: true });
 dashboard.init({ onExpandMap: () => setView(currentView === 'map' ? 'overview' : 'map') });
-showGitHubLastUpdate('Lam-V-Nguyen', 'Fjord-Platform', 'main');
+showGitHubLastUpdate('Lam-V-Nguyen', 'HydroAI-Platform', 'dev');
 
 
 // =====================================================================
@@ -427,28 +427,40 @@ function getOffsetLabel(tzName) {
 // 7. GitHub last update
 // =====================
 async function showGitHubLastUpdate(username, repo, branch = 'main', duration = 30 * 60 * 1000) {
-    const url = `https://api.github.com/repos/${username}/${repo}/commits?sha=${branch}&per_page=1`;
-    const key = `${username}/${repo}/${branch}`;
+    const key = `${username}/${repo}/${branch}:v2`;
     const displayDiv = document.querySelector('.github-last-update');
     if (!displayDiv) return;
+    // Check local cache
     const cacheData = localStorage.getItem(key);
     if (cacheData) {
         try {
             const parsed = JSON.parse(cacheData);
-            if (Date.now() - parsed.timestamp < duration) { displayDiv.textContent = parsed.data; return; }
-        } catch (e) { /* ignore */ }
+            if (Date.now() - parsed.timestamp < duration) {
+                displayDiv.textContent = parsed.data; return;
+            }
+        } catch (e) { }
     }
     try {
-        const response = await fetch(url, { headers: { Accept: 'application/vnd.github+json' } });
-        if (!response.ok) throw new Error('GitHub API error');
+        // Request FastAPI instead of GitHub directly
+        const response = await fetch(
+            `/github/latest-commit?branch=${encodeURIComponent(branch)}`
+        );
+        if (!response.ok) { throw new Error(`API error: ${response.status}`); }
         const data = await response.json();
-        if (data.length > 0) {
-            const date = new Date(data[0].commit.committer.date);
-            const text = `Branch ${branch} · ${date.toLocaleDateString()} ${date.toLocaleTimeString()}`;
-            githubCache[key] = text; displayDiv.textContent = text;
-            localStorage.setItem(key, JSON.stringify({ data: text, timestamp: Date.now() }));
-        } else { displayDiv.textContent = 'Last update: unknown'; }
+        if (data.date) {
+            const date = new Date(data.date);
+            const text = `Branch ${branch} · ${
+                date.toLocaleDateString() } ${ date.toLocaleTimeString()
+            }`;
+            displayDiv.textContent = text;
+            // Save cache
+            localStorage.setItem(
+                key, JSON.stringify({ data: text, timestamp: Date.now() })
+            );
+        } else {
+            displayDiv.textContent = 'Last update: unknown';
+        }
     } catch (err) {
-        console.warn(err); displayDiv.textContent = `Branch ${branch}`;
+        console.warn('GitHub last update error:', err); displayDiv.textContent = `Branch ${branch}`;
     }
 }

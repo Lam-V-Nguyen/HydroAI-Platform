@@ -146,7 +146,7 @@ async def lifespan(app):
         except Exception as e: log.error("Failed to initialise Redis: %s", e)
     if app.state.redis is None:
         if REQUIRE_REDIS: raise RuntimeError(f"Redis is required (REQUIRE_REDIS) but not reachable at {REDIS_URL}")
-        log.warning("Redis server is not running – using in-memory caches only.")
+        log.warning("Redis server is not running - using in-memory caches only.")
     log.info("Fjord Platform started (ENV=%s, PUBLIC_URL=%s)", env_mode, PUBLIC_URL)
     yield
     try:

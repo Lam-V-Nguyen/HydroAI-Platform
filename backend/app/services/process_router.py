@@ -1,6 +1,6 @@
-import os, shutil, zipfile, json, msgpack, math, asyncio
+import os, shutil, zipfile, json, msgpack, math, asyncio, httpx
 from fastapi.concurrency import run_in_threadpool
-from fastapi import APIRouter, UploadFile, File, Form, Depends, Request
+from fastapi import APIRouter, UploadFile, File, Form, Depends, Request, HTTPException, Query
 from fastapi.responses import JSONResponse
 from config import PROJECT_ROOT
 from services import functions, constants, grid_functions
@@ -9,6 +9,31 @@ import geopandas as gpd, numpy as np, pandas as pd, xarray as xr
 from shapely.geometry import mapping
 
 router = APIRouter()
+
+
+@router.get("/github/latest-commit")
+async def get_github_latest_commit(branch: str = Query(default="main")):
+    token = os.getenv("GITHUB_TOKEN")
+    username = os.getenv("GITHUB_OWNER", "Lam-V-Nguyen")
+    repo = os.getenv("GITHUB_REPO", "HydroAI-Platform")
+    if not token:
+        raise HTTPException(status_code=500, detail="GitHub token is not configured")
+    url = (f"https://api.github.com/repos/{username}/{repo}/commits")
+    headers = {
+        "Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}", "X-GitHub-Api-Version": "2022-11-28"
+    }
+    params = {"sha": branch, "per_page": 1}
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            response = await client.get(url, headers=headers, params=params)
+        if response.status_code != 200:
+            raise HTTPException(
+                status_code=response.status_code, detail="Unable to retrieve GitHub commit"
+            )
+        data = response.json()
+        if not data: return {"date": None, "branch": branch}
+        return {"date": data[0]["commit"]["committer"]["date"], "branch": branch, "sha": data[0]["sha"]}
+    except httpx.RequestError: raise HTTPException(status_code=503,detail="Unable to connect to GitHub")
 
 # Upload file from local computer to server
 @router.post("/upload_data")
