@@ -7,7 +7,7 @@ import { getState, getLastTimeZone } from "./constant.js";
 
 let cachedMenus = {}, html = null, timeOut = null, checked = false, userName = null,
     currentProject = null, waqModel = null, waqName = null, currentParams = null,
-    gisUploadInitialized = false;
+    gisUploadInitialized = false, hisListenerAttached = false, hisProjectName = null;
 
 
 function addGISMenu(menu) {
@@ -148,6 +148,7 @@ export async function showPopupMenu(project, waqName, id, htmlFile) {
 }
 
 function timeSeriesManager(projectName) {
+    hisProjectName = projectName;
     // Set function for plot using Plotly
     const plotContainer = document.getElementById('time-series-container');
     const substanceContainer = document.getElementById('substance-container');
@@ -182,12 +183,12 @@ function timeSeriesManager(projectName) {
             plotChart(projectName, plotContainer, data.content[0], 'substance', chartTitle, 'Time', data.message[0]);
         };
     });
-    // Listen to substance selection
+    // Listen to substance selection (once: the substance window is not rebuilt with the popup menu)
+    if (hisListenerAttached) return; hisListenerAttached = true;
     substancesContent.addEventListener('change', (e) => {
         if (e.target && e.target.name === "waq-substance-his") {
             const id = e.target.id, value = e.target.value;
-            // hideMap(); 
-            plotChart(projectName, plotContainer, id.replace('his-', ''), 'substance', `Substance: ${value}`, 'Time', value);
+            plotChart(hisProjectName, plotContainer, id.replace('his-', ''), 'substance', `Substance: ${value}`, 'Time', value);
         }
     });
 }

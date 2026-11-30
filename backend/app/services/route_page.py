@@ -96,7 +96,7 @@ async def load_popupMenu(request: Request, data: str, project_name: str = '', us
         waq_model = waq_model_raw.decode() if waq_model_raw else "unknown"
         config_obj = functions.getVariablesNames(files, waq_model)
         # Restructure configuration
-        config = {**config_obj.get("hyd", {}), **config_obj.get("waq", {})}
+        config = functions.merge_config(config_obj.get("hyd", {}), config_obj.get("waq", {}))
         for k, v in config_obj.items():
             if k not in ("hyd", "waq", "meta"): config[k] = v
         # Save updated project data back to Redis

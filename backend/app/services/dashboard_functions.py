@@ -518,21 +518,24 @@ def _file_mtime(path: str) -> float | None:
 def context_files(out_dir: str, key: str) -> list[tuple[str, str]]:
     """[(file name, label)] of a context layer: the legacy '<base><ext>' (label 'default') and every
     '<base>__<label><ext>' in <project>/others, sorted by label."""
-    base, ext = constants.CONTEXT_LAYERS[key]
+    bases, ext = constants.CONTEXT_LAYERS[key]
+    if isinstance(bases, str): bases = (bases,)
     if not os.path.isdir(out_dir): return []
     found = []
     for f in os.listdir(out_dir):
         if not f.lower().endswith(ext): continue
         stem = f[:-len(ext)]
-        if stem == base: found.append((f, "default"))
-        elif stem.startswith(base + "__") and len(stem) > len(base) + 2: found.append((f, stem[len(base) + 2:]))
+        for base in bases:
+            if stem == base: found.append((f, "default")); break
+            if stem.startswith(base + "__") and len(stem) > len(base) + 2: found.append((f, stem[len(base) + 2:])); break
     return sorted(found, key=lambda x: (x[1] != "default", x[1].lower()))
 
 def context_signature(project_name: str) -> str:
     """Changes when a PROJECT base-layer file is added / edited / deleted (cache key for /dashboard/layers)."""
     out_dir = os.path.join(project_dir(project_name), "others")
     return ",".join(f"{f}:{_file_mtime(os.path.join(out_dir, f)) or 0}"
-                    for k in constants.CONTEXT_LAYERS for f, _ in context_files(out_dir, k))
+        for k in constants.CONTEXT_LAYERS for f, _ in context_files(out_dir, k)
+    )
 
 @lru_cache(maxsize=16)
 def _sample_geojson_cached(path: str, step: int, mtime: float) -> dict | None:   # mtime: file edited -> re-read

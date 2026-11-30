@@ -23,6 +23,7 @@ _SKIP_EXACT = {
     "Factory", "localtime", "GMT", "GMT+0", "GMT-0", "GMT0",
     "Greenwich", "Universal", "UCT", "Zulu",
 }
+MENU_FLAGS = ('spatial_map', 'single_layer', 'multi_layer', 'hide_map')
 
 def encoding_detect(file_path: str) -> str:
     encoding = 'utf-8'
@@ -996,6 +997,12 @@ def getVariablesNames(out_files: list, model_type: str='', filename: str='') -> 
                     result['waq_his_coliform'] = False
                     result['waq_his_coliform_name'] = 'Coliform Bacteria'
                 result['waq_his'] = result['waq_his_coliform']
+            # Any other WAQ model (e.g. 'trwp-metals' = Metals for Tire and Road Wear Particles): generic group
+            else:
+                result['waq_his_other_selector'] = [item for item in variables if checkVariables(data, item)]
+                result['waq_his_other'] = len(result['waq_his_other_selector']) > 0
+                result['waq_his_other_name'] = filename if result['waq_his_other'] else 'Water Quality'
+                result['waq_his'] = result['waq_his_other']
         # This is a water quality map file      
         elif ('nTimesDlwq' in data.sizes and any(k in data.sizes for k in ['mesh2d_nNodes', 'mesh2d_nEdges'])):
             print(f'- Checking Water Quality Simulation: Map file...')
@@ -1109,9 +1116,35 @@ def getVariablesNames(out_files: list, model_type: str='', filename: str='') -> 
                 if len(result['waq_map_coliform_selector']) > 0:
                     result['wq_map'] = result['waq_map_coliform'] = result['thermocline_waq'] = True
                     result['waq_map_coliform_name'] = filename
-            result['spatial_map'] = result['single_layer'] = result['multi_layer'] = result['wq_map']
+            # Any other WAQ model (e.g. 'trwp-metals' = Metals for Tire and Road Wear Particles): generic group
+            elif model_type not in ('conservative-tracers', 'suspend-sediment', 
+                'simple-oxygen', 'oxygen-bod-water', 'cadmium', 'eutrophication', 'trace-metals'):
+                result['waq_map_other_selector'], result['waq_map_other'] = [], False
+                result['waq_map_other_name'] = 'Water Quality'
+                for item in variables:
+                    item1 = item.replace('mesh2d_', '').replace('2d_', '')
+                    if checkVariables(data, item) and item1 not in result['waq_map_other_selector']:
+                        result['waq_map_other_selector'].append(item1)
+                if len(result['waq_map_other_selector']) > 0:
+                    result['wq_map'] = result['waq_map_other'] = result['thermocline_waq'] = True
+                    result['waq_map_other_name'] = filename
+            # WAQ maps ADD menu entries: never switch off the HYD ones (was '=' -> a WAQ model without
+            # recognised map variables hid Single Layer / Multiple Layer / Hide Maps entirely)
+            for k in ('single_layer', 'multi_layer', 'spatial_map'): result[k] = bool(result.get(k)) or result['wq_map']
             result['hide_map'] = result['spatial_map']
     return result
+
+def merge_config(hyd: dict, waq: dict) -> dict:
+    """HYD + WAQ menu configuration. The menu flags are OR-ed: a WAQ scan must not hide the HYD maps."""
+    result = {**hyd, **waq}
+    for k in MENU_FLAGS: result[k] = bool(hyd.get(k)) or bool(waq.get(k))
+    return result
+
+def waq_layer_count(data_map: xr.Dataset) -> int:
+    """Number of WAQ (sigma) layers of a DELWAQ map file."""
+    if 'mesh2d_layer_dlwq' in data_map.variables: return int(data_map['mesh2d_layer_dlwq'].size)
+    dims = [d for d in data_map.dims if 'layer' in str(d).lower()]
+    return int(data_map.sizes[dims[0]]) if dims else 1
 
 def layerCounter(data_map: xr.Dataset, type: str='hyd') -> dict:
     layers = {}
@@ -1133,8 +1166,12 @@ def layerCounter(data_map: xr.Dataset, type: str='hyd') -> dict:
             if (np.isnan(ucx_i).all() or np.isnan(ucy_i).all() or np.isnan(ucm_i).all()): continue
             layers[str(counter)] = f'Depth: {z_layer[i]} m'
     else:
-        z_layer = np.round([100*x for x in data_map['mesh2d_layer_dlwq'].data.compute()], 0)
         layers['-1'] = 'Average'
+        if 'mesh2d_layer_dlwq' in data_map.variables:
+            z_layer = np.round([100*x for x in np.asarray(data_map['mesh2d_layer_dlwq'].values, float)], 1)
+        else:           # no sigma coordinate in the file: equal sigma layers
+            n = waq_layer_count(data_map)
+            z_layer = np.round([100*(n - i - 0.5)/n for i in range(n)], 1)   # same order as mesh2d_layer_dlwq
         for i in reversed(range(len(z_layer))):
             layers[str(len(z_layer)-i-1)] = f'Sigma: {z_layer[i]} %'
     return layers

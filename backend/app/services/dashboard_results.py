@@ -736,7 +736,8 @@ class ProjectResults:
         times = self.times(source)
         return {"station": station, "time": _iso(times[tidx]), "depth": [_r(depth[k], 2) for k in order],
             "values": [_r(vals[k], 4) for k in order], "depth_unit": unit_depth, "from": "map",
-            "cell": i, "cell_distance_m": _r(dist, 0), "source": source, "name": name, **var_meta(source, name)}
+            "cell": i, "cell_distance_m": _r(dist, 0), "source": source, "name": name, **var_meta(source, name)
+        }
     
     def profile(self, source: str, name: str, station: str, when) -> dict | None:
         res = self._profile_his(source, name, station, when)

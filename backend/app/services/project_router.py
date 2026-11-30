@@ -288,12 +288,19 @@ async def setup_database(request: Request, user=Depends(functions.basic_auth)):
                 # Get number of WAQ layers
                 if waq_map is not None:
                     print('Creating layers for water quality simulation...')
-                    layer_path = os.path.normpath(os.path.join(config_dir, 'layers_waq.json'))
-                    if not os.path.exists(layer_path):
+                    # One file PER WAQ scenario (was one 'layers_waq.json' per project, reused by every scenario)
+                    layer_path = os.path.normpath(os.path.join(config_dir, f'layers_waq__{functions.context_label(model_name)}.json'))
+                    layer_reverse_waq = None
+                    if os.path.exists(layer_path):
+                        layer_reverse_waq = json.load(open(layer_path, "r", encoding=functions.encoding_detect(layer_path)))
+                        n_saved = sum(1 for k in layer_reverse_waq if int(k) >= 0)
+                        if n_saved != functions.waq_layer_count(waq_map): layer_reverse_waq = None   # stale -> rebuild
+                    if layer_reverse_waq is None:
                         layer_reverse_waq = functions.layerCounter(waq_map, 'waq')
-                        json.dump(layer_reverse_waq, open(layer_path, "w", encoding=functions.encoding_detect(layer_path)))                    
-                    else: layer_reverse_waq = json.load(open(layer_path, "r", encoding=functions.encoding_detect(layer_path)))
-                else: layer_reverse_waq = {}
+                        json.dump(layer_reverse_waq, open(layer_path, "w", encoding="utf-8"))
+                else:
+                    layer_reverse_waq = {}
+                    if params[3] != '': print(f"[setup_database] WAQ map '{params[3]}' could not be opened -> no WAQ layers", flush=True)
                 # Convert sigma layer to depth layer
                 depth_values = [float(v.split(' ')[1]) for k, v in layer_reverse_hyd.items() if int(k) >= 0]
                 max_depth, layer_reverse_waq_depth = max(np.array(depth_values, dtype=float), key=abs), {}
@@ -301,7 +308,7 @@ async def setup_database(request: Request, user=Depends(functions.basic_auth)):
                     if int(k) >= 0: 
                         note, val = '', round(max_depth*float(v.split(':')[1].strip().split(' ')[0].strip())/100, 2)
                         if int(k) == 0: note = ' (surface)'
-                        elif int(k) == len(layer_reverse_hyd)-2: note = ' (bottom)'
+                        elif int(k) == len(layer_reverse_waq)-2: note = ' (bottom)'
                         layer_reverse_waq_depth[k] = f'Depth: {val} m{note}'
                     else: layer_reverse_waq_depth[k] = v
                 # Get observations in WAQ
@@ -316,7 +323,7 @@ async def setup_database(request: Request, user=Depends(functions.basic_auth)):
                     else: config['gis_layers'] = []
                     open(config_path, "w", encoding=functions.encoding_detect(config_path)).write(json.dumps(config))
                 # Restructure configuration
-                result = {**config.get("hyd", {}), **config.get("waq", {})}
+                result = functions.merge_config(config.get("hyd", {}), config.get("waq", {}))   # OR menu flags
                 for k, v in config.items():
                     if k not in ("hyd", "waq", "meta"): result[k] = v
                 # Serialize grid & layer_reverse to JSON-safe formats

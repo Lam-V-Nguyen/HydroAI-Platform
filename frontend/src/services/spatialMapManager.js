@@ -11,9 +11,11 @@ const obj = {
     vectorScaler: $("custom-colorbar-scaler"), timeSeriesContainer: $("time-series-container")
 }
 
-let objContent = {}, newKey = '', newQuery = '', titleColorbar = '', colorbarKey = '', mapObj = null;
+let objContent = {}, newKey = '', newQuery = '', titleColorbar = '', colorbarKey = '', mapObj = null,
+    currentProjectName = null, substanceListenerAttached = false;
 
 export async function spatialMapManager(projectName) {
+    currentProjectName = projectName;
     const popupContent = document.getElementById('popup-content');
     const $$ = (id) => popupContent.querySelector(`#${id}`);
     objContent = {
@@ -94,8 +96,11 @@ export async function spatialMapManager(projectName) {
             );
         });
     });
-    // Listen to substance selection
-    obj.substanceContainer.addEventListener('change', (e) => {
+    // Listen to substance selection. The substance window is NOT part of the popup: attach the listener once
+    // (it was added every time the Map menu was opened -> one map reload per opening = flickering)
+    if (!substanceListenerAttached) { 
+        substanceListenerAttached = true; 
+        obj.substanceContainer.addEventListener('change', (e) => {
         if (e.target && e.target.name === "waq-substance-map") {
             if (obj.timeSeriesContainer.style.display !== 'none') {
                 obj.timeSeriesContainer.style.display = 'none';
@@ -113,11 +118,11 @@ export async function spatialMapManager(projectName) {
                     : `${titleColorbar}\n${sigma.selectedOptions[0].text}`;
             }
             plot2DMapDynamic(
-                projectName, mapObj, obj.timeControl, obj.colorbarContainer, obj.colorbarVectorContainer,
+                currentProjectName, mapObj, obj.timeControl, obj.colorbarContainer, obj.colorbarVectorContainer,
                 objContent.scale, true, newQuery, newKey, titleColorbar, '', obj.vectorScaler
             );
         }
-    });
+    }); }
     // Plot vector map
     objContent.vectorPlotBtn.addEventListener('click', () => {
         if (objContent.vectorSelector.value === '') { 
@@ -198,16 +203,16 @@ export async function spatialMapManager(projectName) {
 }
 
 async function checkVectorComponents() {
-    // Initiate objects for vector object
-    if (getStateVisualization().layerSelected !== '') { 
-        objContent.layerSelector.value = getStateVisualization().layerSelected; 
-    }
-    if (getStateVisualization().vectorSelected !== '') { 
-        objContent.vectorSelector.value = getStateVisualization().vectorSelected; 
-    }
-    if (getStateVisualization().sigmaSelected !== '') { 
-        objContent.sigmaSelector.value = getStateVisualization().sigmaSelected; 
-    }
+    // Restore the previous choices, but only if the option still exists: another WAQ scenario can have
+    // another number of layers -> the old value made the <select> blank
+    const restore = (select, value) => {
+        if (value === '' || value === null || value === undefined) return;
+        if ([...select.options].some(o => o.value === String(value))) select.value = String(value);
+        else if ([...select.options].some(o => o.value === '-1')) select.value = '-1';
+    };
+    restore(objContent.layerSelector, getStateVisualization().layerSelected);
+    restore(objContent.vectorSelector, getStateVisualization().vectorSelected);
+    restore(objContent.sigmaSelector, getStateVisualization().sigmaSelected);
 }
 
 function reAssign(target, key){

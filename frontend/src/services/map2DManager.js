@@ -5,7 +5,70 @@ import { clearMap } from "./mapManager.js";
 
 
 let layerAbove = null, layerMap = null, playHandlerAttached = false, 
-    playHandlerRef = null, parsedFrame = null;
+    playHandlerRef = null, parsedFrame = null,
+    loadToken = 0,   // id of the latest dynamic-map load: responses of older loads / old sliders are dropped
+    meshCache = { project: null, meshes: null },   // mesh polygons of the project: downloaded once, not on every load
+    centroidCache = { meshes: null, map: new Map() }, // cell centroids (turf) per mesh: computed once
+    layerMesh = null, currentValues = [], currentLegend = '';   // mesh / values / title of the polygons on the map
+
+// Centroids of the cells with a value (profile tool), cached per mesh
+function buildCentroids(meshes, features, values) {
+    if (centroidCache.meshes !== meshes) centroidCache = { meshes: meshes, map: new Map() };
+    const out = [];
+    for (const f of features) {
+        const idx = f.properties.index, value = values[idx];
+        if (value === null || value === undefined) continue;
+        let c = centroidCache.map.get(idx);
+        if (!c) { c = turf.centroid(f).geometry.coordinates; centroidCache.map.set(idx, c); }
+        out.push({ lat: c[1], lng: c[0], value: value });
+    }
+    return out;
+}
+
+// Same polygons as the ones already drawn? -> only the colours have to change (no rebuild, no flicker)
+function canReuseLayer(map, meshes, values) {
+    if (!layerMap || !map.hasLayer(layerMap) || layerMesh !== meshes) return false;
+    const ids = getStateVisualization().mapLayer || [];
+    let n = 0;
+    for (let i = 0; i < values.length; i++) if (values[i] !== null && values[i] !== undefined) n++;
+    return n === ids.length && ids.every(id => values[id] !== null && values[id] !== undefined);
+}
+
+// Recolour the existing polygons with new values / range / legend
+function restyleLayer(colorbarContainer, values, key, vmin, vmax, legend, colorbarKey) {
+    currentValues = values; currentLegend = legend;
+    colorbarContainer.style.display = "block";
+    setStateVisualization({lastFeatureColors: {}});            // force every cell to be repainted
+    updateMapByTime(setStateVisualization, getStateVisualization, layerMap, values, vmin, vmax, colorbarKey);
+    const fmap = getStateVisualization().featureMap || {};
+    const features = (getStateVisualization().mapLayer || []).map(id => fmap[id]).filter(Boolean);
+    setStateVisualization({polygonCentroids: buildCentroids(layerMesh, features, values),
+        isMultiLayer: key.includes('multi')});
+    updateColorbar(vmin, vmax, legend, colorbarKey, colorbarContainer.querySelector("#colorbar-gradient"),
+        colorbarContainer.querySelector("#colorbar-title"), colorbarContainer.querySelector("#colorbar-labels"));
+}
+
+// Hide the dynamic maps (polygons, vectors) + their legend / timeline.
+// waqOnly: only the WAQ map is removed (WAQ scenario changed); the timeline stays while a HYD map is still shown.
+export function hideDynamicMaps(map, { waqOnly = false } = {}) {
+    const $ = (id) => document.getElementById(id);
+    const isWaq = String(getStateVisualization().showedQuery || '').includes('_waq_');
+    if (waqOnly && !isWaq) return;                              // a HYD map is shown: nothing to do
+    loadToken++;                                                // ignore requests still in flight
+    if (layerMap) { map.removeLayer(layerMap); layerMap = null; }
+    if (!waqOnly && layerAbove) { map.removeLayer(layerAbove); layerAbove = null; }
+    $("custom-colorbar").style.display = "none";
+    if (!layerAbove) $("custom-colorbar-vector").style.display = "none";
+    setStateVisualization({showedQuery: '', mapLayer: [], isMultiLayer: false});
+    if (layerAbove) return;                                     // vectors still animated: keep the timeline
+    if (getStateVisualization().isPlaying) {
+        clearInterval(getStateVisualization().isPlaying); setStateVisualization({isPlaying: null});
+        const playBtn = $("play-btn"); if (playBtn) playBtn.textContent = "▶ Play";
+    }
+    const slider = $("time-slider"); if (slider && slider.noUiSlider) slider.noUiSlider.destroy();
+    $("time-controls").style.display = "none";
+}
+
 
 // Define CanvasLayer
 L.CanvasLayer = L.Layer.extend({
@@ -56,15 +119,11 @@ function layerCreator(colorbarContainer, map, meshes, values, key, vmin, vmax, l
         return values[idx] !== null && values[idx] !== undefined;
     });
     const filteredData = { ...meshes, features: filteredFeatures};
-    // Reset variables
-    setStateVisualization({lastFeatureColors: {}}); 
-    setStateVisualization({featureMap: {}});
-    const featureIds = [];
-    filteredData.features.forEach(f => {
-        const idx = f.properties.index, fmap = getStateVisualization().featureMap;
-        fmap[idx] = f; featureIds.push(idx);
-        setStateVisualization({featureMap: fmap});
-    });
+    // Reset variables (state written once, not once per cell)
+    const featureIds = [], fmap = {};
+    filteredData.features.forEach(f => { const idx = f.properties.index; fmap[idx] = f; featureIds.push(idx); });
+    setStateVisualization({lastFeatureColors: {}, featureMap: fmap});
+    currentValues = values; currentLegend = legend; layerMesh = meshes;
     // Create map layer
     if (layerMap) map.removeLayer(layerMap); layerMap = null;
     layerMap = L.vectorGrid.slicer(filteredData, {
@@ -89,7 +148,7 @@ function layerCreator(colorbarContainer, map, meshes, values, key, vmin, vmax, l
         const idx = e.layer.properties.index;
         // Show tooltip
         const html = `<div style="text-align: center;">
-                <b>${legend.split('\n')[0]}:</b> ${values[idx] ?? 'N/A'}
+                <b>${currentLegend.split('\n')[0]}:</b> ${currentValues[idx] ?? 'N/A'}
             </div>`;
         hoverTooltip.setContent(html).setLatLng(e.latlng)
         map.openTooltip(hoverTooltip);
@@ -98,15 +157,7 @@ function layerCreator(colorbarContainer, map, meshes, values, key, vmin, vmax, l
     });
     if (key.includes('multi')) { setStateVisualization({isMultiLayer: true});
     } else { setStateVisualization({isMultiLayer: false}); }
-    const polygonCentroids = [];
-    filteredData.features.forEach(f => {
-        const value = values[f.properties.index];
-        if (value !== null && value !== undefined){ 
-            const center = turf.centroid(f).geometry.coordinates;
-            polygonCentroids.push({ lat: center[1], lng: center[0], value: value });
-        }
-    });
-    setStateVisualization({polygonCentroids: polygonCentroids});
+    setStateVisualization({polygonCentroids: buildCentroids(meshes, filteredData.features, values)});
     // Add click event to the layer
     layerMap.on('click', () => { setStateVisualization({isClickedInsideLayer: true}); });
     // Adjust Colorbar Control
@@ -192,8 +243,10 @@ function vectorCreator(colorbarVectorContainer, scaleObj,
 function initDynamicMap(projectName, map, timeControl, colorbarContainer,
     colorbarVectorContainer, scaleObj, query, key_below, key_above, data_below, data_above, 
     colorbarTitleBelow, colorbarTitleAbove, colorbarKeyBelow, colorbarKeyAbove, vectorScaler) {
-    // Clear map
-    map.eachLayer((layer) => { if (!(layer instanceof L.TileLayer)) map.removeLayer(layer); });
+    // Same mesh already drawn -> recolour it instead of clearing the map and rebuilding all polygons
+    const reuse = data_below !== null && canReuseLayer(map, data_below.meshes, data_below.values);
+    if (reuse) { layerAbove = clearMap(layerAbove, map); colorbarVectorContainer.style.display = "none"; }
+    else map.eachLayer((layer) => { if (!(layer instanceof L.TileLayer)) map.removeLayer(layer); });   // Clear map
     timeControl.style.display = "flex"; // Show time slider
     const slider = timeControl.querySelector("#time-slider");
     const timeSpeed = timeControl.querySelector("#time-slider-speed");
@@ -209,17 +262,21 @@ function initDynamicMap(projectName, map, timeControl, colorbarContainer,
         playBtn.textContent = "▶ Play";
     }
     let timestamp = null, currentIndex, vminBelow, vmaxBelow, 
-        vminAbove, vmaxAbove, lastRequestId = 0, debounceTimer = null;
+        vminAbove, vmaxAbove, lastRequestId = 0, debounceTimer = null, renderedIndex = null;
+    const myLoad = loadToken;
     // Process below layer
     if (data_below !== null) {
         // Get min and max values
         vminBelow = data_below.min_max[0]; vmaxBelow = data_below.min_max[1];
         timestamp = data_below.timestamps; currentIndex = timestamp.length - 1;
         const meshes = data_below.meshes, values = data_below.values;
-        layerMap = clearMap(layerMap, map);
-        layerMap = layerCreator(colorbarContainer, map, meshes, values, key_below, vminBelow,
-            vmaxBelow, colorbarTitleBelow, colorbarKeyBelow);
-        map.addLayer(layerMap);
+        if (reuse) restyleLayer(colorbarContainer, values, key_below, vminBelow, vmaxBelow, colorbarTitleBelow, colorbarKeyBelow);
+        else {
+            layerMap = clearMap(layerMap, map);
+            layerMap = layerCreator(colorbarContainer, map, meshes, values, key_below, vminBelow,
+                vmaxBelow, colorbarTitleBelow, colorbarKeyBelow
+            ); map.addLayer(layerMap);
+        }
         colorbarContainer.style.display = "block";
     }
     // Process above layer
@@ -234,13 +291,12 @@ function initDynamicMap(projectName, map, timeControl, colorbarContainer,
         colorbarVectorContainer.style.display = "block";
     }
     // Create Slider
-    const maxIndex = timestamp.length - 1;
+    const maxIndex = timestamp.length - 1; renderedIndex = currentIndex;   // the last frame came with the 'load' response
     noUiSlider.create(slider, {
         start: currentIndex, step: 1,
         range: { min: 0, max: maxIndex },
         tooltips: [{
-            to: value => timestamp[Math.round(value)],
-            from: value => timestamp.indexOf(value)
+            to: value => timestamp[Math.round(value)], from: value => timestamp.indexOf(value)
         }]
     });
     // Slider update event (with debounce to avoid multiple requests)
@@ -249,6 +305,9 @@ function initDynamicMap(projectName, map, timeControl, colorbarContainer,
         const newIndex = Math.round(rawIndex);
         const safeIndex = Math.max(0, Math.min(newIndex, maxIndex));
         currentIndex = safeIndex;
+        if (myLoad !== loadToken) return;                       // a newer map has been loaded / the map was hidden
+        if (safeIndex === renderedIndex) return;                // 'update' fired on slider creation: frame already drawn
+        renderedIndex = safeIndex;
         // Token to avoid race conditions
         const requestId = ++lastRequestId;
         if (data_below && layerMap) {
@@ -257,10 +316,11 @@ function initDynamicMap(projectName, map, timeControl, colorbarContainer,
                 projectName: projectName, timeZone: getLastTimeZone()
             };
             const frame_below = await jsonLoader('load_general_dynamic', content);
-            if (requestId !== lastRequestId) return;
+            if (requestId !== lastRequestId || myLoad !== loadToken) return;
             if (frame_below.status === 'error') return alert(frame_below.message);
             let parsedFrame = decodeArray(frame_below.content.values, 3);
             if (key_below === 'wd_single_dynamic') parsedFrame = parsedFrame.map(v => -v);
+            currentValues = parsedFrame;                        // tooltip shows the value of the current frame
             updateMapByTime(
                 setStateVisualization, getStateVisualization,
                 layerMap, parsedFrame, vminBelow, vmaxBelow, colorbarKeyBelow
@@ -272,6 +332,7 @@ function initDynamicMap(projectName, map, timeControl, colorbarContainer,
                 projectName: projectName, timeZone: getLastTimeZone()
             };
             const frame_above = await jsonLoader('load_vector_dynamic', content);
+            if (requestId !== lastRequestId || myLoad !== loadToken) return;
             if (frame_above.status === 'error') return alert(frame_above.message);
             parsedFrame = buildFrameData(frame_above.content);
             layerAbove.options.data = parsedFrame; layerAbove._redraw();
@@ -305,8 +366,7 @@ function initDynamicMap(projectName, map, timeControl, colorbarContainer,
             const idx = Math.round(Number(slider.noUiSlider.get()));  // always continue from the current position
             slider.noUiSlider.set((idx + 1) % len);
         }, speed);
-        setStateVisualization({isPlaying: interval});
-        playBtn.textContent = "⏸ Pause";
+        setStateVisualization({isPlaying: interval}); playBtn.textContent = "⏸ Pause";
     };
     playBtn.addEventListener("click", playHandlerRef);
     playHandlerAttached = true;
@@ -315,18 +375,25 @@ function initDynamicMap(projectName, map, timeControl, colorbarContainer,
 export async function plot2DMapDynamic(projectName, map, timeControl, colorbarContainer, 
     colorbarVectorContainer, scaleObj, waterQuality, query, key, colorbarTitle, colorbarKey, vectorScaler) {
     signalSender('showOverlay', `Preparing Dynamic map.\nPlease wait...`);
+    const myLoad = ++loadToken;          // a later click / scenario change makes this load obsolete
     let data_below = null, data_above = null, colorbarTitleAbove = null, 
         colorbarKeyAbove = null, key_below = key, key_above = null;
-    setStateVisualization({showedQuery: key}); 
-    setStateVisualization({isHYD: waterQuality});  // Set HYD flag
-    // Process below layer
-    const content = { 
-        query: `${query}|load`, key: key, projectName: projectName, timeZone: getLastTimeZone() 
+    setStateVisualization({showedQuery: key}); setStateVisualization({isHYD: waterQuality});  // Set HYD flag
+    // The mesh is downloaded once per project and kept here (it was sent again with every load)
+    const hasMesh = meshCache.project === projectName && meshCache.meshes !== null;
+    const content = {
+        query: `${query}|load`, key: key, projectName: projectName, timeZone: getLastTimeZone(), withMesh: !hasMesh
     };
-    const dataBelow = await jsonLoader('load_general_dynamic', content);
-    signalSender('hideOverlay');
+    let dataBelow = await jsonLoader('load_general_dynamic', content);
+    if (myLoad === loadToken && dataBelow.status !== 'error' && !dataBelow.content.meshes
+        && meshCache.meshes.features.length !== dataBelow.content.n_cells) {      // grid changed: get it again
+        dataBelow = await jsonLoader('load_general_dynamic', { ...content, withMesh: true });
+    }
+    signalSender('hideOverlay'); if (myLoad !== loadToken) return;   // superseded while loading: draw nothing
     if (dataBelow.status === 'error') { alert(dataBelow.message); return; }
     data_below = dataBelow.content; data_below.values = decodeArray(data_below.values, 3);
+    if (data_below.meshes) meshCache = { project: projectName, meshes: data_below.meshes };
+    data_below.meshes = meshCache.meshes;
     // If data is water depth, reverse values in below layer    
     if (key === 'wd_single_dynamic') {
         data_below.values = data_below.values.map(v => -v);
@@ -340,16 +407,14 @@ export async function plot2DMapDynamic(projectName, map, timeControl, colorbarCo
         if (vector.selectedOptions[0].text === 'Velocity') {
             // Process above data for velocity
             const title = key_above==='-1' 
-                ? `Layer: ${layer.selectedOptions[0].text}` 
-                : `${layer.selectedOptions[0].text}`;
-            colorbarTitleAbove = `${vector.selectedOptions[0].text} (m/s)\n${title}`; 
-            colorbarKeyAbove = 'vector';
+                ? `Layer: ${layer.selectedOptions[0].text}` : `${layer.selectedOptions[0].text}`;
+            colorbarTitleAbove = `${vector.selectedOptions[0].text} (m/s)\n${title}`; colorbarKeyAbove = 'vector';
         }
         const content = { 
             query: 'load', key: key_above, projectName: projectName, timeZone: getLastTimeZone()
         };
         const dataAbove = await jsonLoader('load_vector_dynamic', content);
-        data_above = dataAbove.content; 
+        if (myLoad !== loadToken) return; data_above = dataAbove.content; 
     }
     initDynamicMap(
         projectName, map, timeControl, colorbarContainer, colorbarVectorContainer,
@@ -360,9 +425,10 @@ export async function plot2DMapDynamic(projectName, map, timeControl, colorbarCo
 
 export async function plot2DVectorMap(projectName, map, timeControl, colorbarContainer, 
     colorbarVectorContainer, scaleObj, query, key, colorbarTitle, colorbarKey, vectorScaler) {
-    signalSender('showOverlay', 'Preparing Dynamic Vector Map.\nPlease wait...');
+    signalSender('showOverlay', 'Preparing Dynamic Vector Map.\nPlease wait...'); const myLoad = ++loadToken;
     const content = {query: query, key: key, projectName: projectName, timeZone: getLastTimeZone()};
-    const data = await jsonLoader('load_vector_dynamic', content); signalSender('hideOverlay'); 
+    const data = await jsonLoader('load_vector_dynamic', content); signalSender('hideOverlay');
+    if (myLoad !== loadToken) return;
     if (data.status === 'error') { alert(data.message); return; }
     layerMap = clearMap(layerMap, map); layerAbove = clearMap(layerAbove, map);
     initDynamicMap(

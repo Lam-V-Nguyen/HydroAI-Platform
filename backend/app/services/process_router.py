@@ -252,6 +252,59 @@ def _time_step(a, i):
     """One time step of a (time, cells) array – numpy or lazy xarray (only that step is read from disk)."""
     return np.asarray(a[i, :] if a.ndim == 2 else a)
 
+def _layer_min_max(a, is_hyd: bool, order=None, label: str = "") -> tuple[float, float]:
+    """Min / max over all time steps of the displayed (time, cells) array, ONLY on the cells drawn on the map
+    (WAQ: the cells mapped onto the HYD mesh), without fill values (-999) and, for WAQ, without the tiny negative
+    round-off concentrations DELWAQ writes (e.g. -2.6e-6). Logs where the max occurs (time step, map cell)."""
+    if order is not None: a = a[..., order]               # same cells as on the map
+    v = np.asarray(a, dtype=float)
+    v = np.where(np.isfinite(v) & (v > constants.FILL_LIMIT), v, np.nan)
+    if np.isnan(v).all(): return 0.0, 0.0
+    vmin, vmax = float(np.nanmin(v)), float(np.nanmax(v))
+    loc = np.unravel_index(int(np.nanargmax(v)), v.shape)
+    print(f"[visualization] {label}: min={vmin:.4g}, max={vmax:.4g} at time step {loc[0] if v.ndim > 1 else '-'}"
+        f" / map cell {loc[-1]} ({v.shape[0] if v.ndim > 1 else 1} steps, {v.shape[-1]} cells)", flush=True
+    )
+    if not is_hyd and vmin < 0 and abs(vmin) <= 1e-3 * max(abs(vmax), 1e-12): vmin = 0.0
+    return vmin, vmax
+
+def _layer_view(data_ds, var, name: str, is_hyd: bool, value_type: str, row_idx: int):
+    """(time, cells) view of the selected layer, LAZY: nothing is read from disk here.
+    HYD variables are (time, cells, layers), WAQ variables (time, layers, cells).
+    WAQ on a z-layer grid: layers below the bed of a shallow cell are inactive (volume 0) and hold 0.0.
+    They are masked (NaN = not drawn) and left out of the depth average."""
+    if is_hyd:
+        return var.mean(dim=var.dims[2], skipna=True) if value_type == 'Average' else var[:, :, row_idx]
+    vol = data_ds['mesh2d_volume'] if 'mesh2d_volume' in data_ds else None
+    if vol is not None and vol.dims != var.dims: vol = None
+    if value_type == 'Average':
+        name_2d = name.replace("mesh2d_", "mesh2d_2d_", 1)          # '<sub>_avg' of DELWAQ: volume-weighted mean
+        if name_2d in data_ds: return data_ds[name_2d]
+        layer_dim = var.dims[1]
+        if vol is None: return var.mean(dim=layer_dim, skipna=True)
+        w = vol.where(vol > 0)                                      # active layers only
+        return (var * w).sum(dim=layer_dim, skipna=True) / w.sum(dim=layer_dim, skipna=True)
+    layer = var[:, row_idx, :]
+    return layer.where(vol[:, row_idx, :] > 0) if vol is not None else layer
+
+def _grid_features(project_cache: dict) -> dict:
+    """Mesh polygons as GeoJSON, built once per grid (was rebuilt with iterrows() on every map load)."""
+    grid = project_cache["grid"]
+    hit = project_cache.get("grid_features")
+    if hit is not None and hit[0] is grid: return hit[1]
+    fc = {'type': 'FeatureCollection', 'features': [{"type": "Feature", "properties": {"index": idx},
+        "geometry": mapping(geom)} for idx, geom in zip(grid.index, grid.geometry)]}
+    project_cache["grid_features"] = (grid, fc)
+    return fc
+
+def _local_timestamps(project_cache: dict, data_ds, time_column: str, time_zone) -> list:
+    """Time axis in the user's time zone, cached per dataset / time zone."""
+    cache = project_cache.setdefault("timestamps_cache", {})
+    k = (id(data_ds), time_column, time_zone)
+    if k not in cache:
+        cache[k] = [functions.utc_to_local(pd.to_datetime(t, utc=True), time_zone) for t in data_ds[time_column].data]
+    return cache[k]
+
 @router.post("/load_general_dynamic")
 async def load_general_dynamic(request: Request, user=Depends(functions.basic_auth)):
     try:
@@ -270,72 +323,45 @@ async def load_general_dynamic(request: Request, user=Depends(functions.basic_au
         is_hyd = temp[0] == '' # hydrodynamic or waq
         # Split cache data by hydrodynamic or waq
         dataset_type = "hyd" if is_hyd else "waq"
-        dynamic_cache_key = f"{project_name}:general_cache:{dataset_type}"
         data_ds = hyd_map if is_hyd else waq_map
         time_column = 'time' if is_hyd else 'nTimesDlwq'
         name = constants.VARIABLES_NAME.get(key, key) if is_hyd else temp[0]
         if name is None: return JSONResponse({"status": "error", "message": f"Unknown variable: {key!r}"})
-        # Lazy (dask/zarr) variable: read only what is needed – was data_ds[name].values, which loaded the whole
-        # time x cells x layers array from disk on EVERY frame request
-        var = data_ds[name]
-        # Load dynamic cache from Redis
-        raw_cache = await redis.get(dynamic_cache_key)
-        if not raw_cache:
-            layer_reverse_raw = await redis.hget(functions.cache_key(project_name), f"layer_reverse_{dataset_type}")
-            layer_reverse = msgpack.unpackb(layer_reverse_raw, raw=False)
-            dynamic_cache = {"layer_reverse": layer_reverse, "layers": {}}
-        else: dynamic_cache = msgpack.unpackb(raw_cache, raw=False)
-        layer_reverse = dynamic_cache["layer_reverse"]
-        # Process data
-        if not 'single' in key: 
-            value_type, n_layers = layer_reverse[temp[1]], len(layer_reverse)
-            row_idx = n_layers - int(temp[1]) - 2
-            if not is_hyd: row_idx = int(temp[1])
-            lock = redis.lock(f"{project_name}:{value_type}", timeout=10)
-            async with lock:
-                layer_info = dynamic_cache['layers'].get(value_type)
-                if not layer_info:
-                    if value_type == 'Average':
-                        if is_hyd: arr = await asyncio.to_thread(lambda: var.mean(dim=var.dims[2], skipna=True).values)
-                        else:
-                            name_2d = name.replace("mesh2d_", "mesh2d_2d_", 1)
-                            arr = await asyncio.to_thread(
-                                lambda: data_ds[name_2d].values if name_2d in data_ds else var.mean(dim=var.dims[1], skipna=True).values
-                            )
-                    else: arr = await asyncio.to_thread(lambda: (var[:, :, row_idx] if is_hyd else var[:, row_idx, :]).values)
-                    # Save layer atomic to Redis hash
-                    dynamic_cache['layers'][value_type] = {'data': functions.encode_array(arr), 'shape': arr.shape}
-                    await redis.set(dynamic_cache_key, msgpack.packb(dynamic_cache, use_bin_type=True), ex=600)
-                else: arr = functions.decode_array(layer_info["data"], layer_info["shape"])
-        else: arr = var                                  # 2D variable: one time step is read per request below
+        var = data_ds[name]                              # lazy (dask/zarr): only what is needed is read
+        layer_reverse_raw = await redis.hget(functions.cache_key(project_name), f"layer_reverse_{dataset_type}")
+        layer_reverse = msgpack.unpackb(layer_reverse_raw, raw=False) if layer_reverse_raw else {}
+        # Displayed (time, cells) array, still LAZY. Was: the whole layer read, base64-encoded and stored in Redis,
+        # then the whole array fetched + decoded again on EVERY frame request. Now one time step is read per frame.
+        if 'single' in key: view = var
+        else:
+            value_type = layer_reverse.get(temp[1])
+            if value_type is None: return JSONResponse({"status": "error", "message": f"Unknown layer: {temp[1]!r}"})
+            row_idx = int(temp[1]) if not is_hyd else len(layer_reverse) - int(temp[1]) - 2
+            view = _layer_view(data_ds, var, name, is_hyd, value_type, row_idx)
         # WAQ values are stored in the waqgeom cell order, the polygons come from the HYD map grid
         order = None if is_hyd else _waq_face_order(project_cache)
-        if temp[2] == 'load': # Initiate skeleton polygon for the first load
-            await redis.delete(dynamic_cache_key)
+        fmt = functions.numberFormatter
+        if temp[2] == 'load': # First load: last frame, legend range, timestamps (+ mesh only if the browser has none)
             grid = project_cache.get("grid")
             if grid is None: return JSONResponse({"status": "error", "message": "Grid data not found in cache"})
-            # Construct GeoJSON features
-            fmt = functions.numberFormatter
-            def _first_load():                            # mesh features, last frame, global min/max: worker thread
-                features = [{"type": "Feature", "properties": {"index": idx}, 
-                    "geometry": mapping(row['geometry'])} for idx, row in grid.iterrows()
-                ]
-                new_arr = _time_step(arr, -1)
-                vmin, vmax = float(var.min(skipna=True)), float(var.max(skipna=True))
-                return features, new_arr, vmin, vmax
-            features, new_arr, vmin, vmax = await asyncio.to_thread(_first_load)
+            # Legend range of this variable / layer: computed once per dataset (was: the whole layer re-read on each load)
+            mm_cache = project_cache.setdefault("min_max_cache", {})
+            mm_key = (dataset_type, id(data_ds), name, temp[1])
+            def _first_load():
+                new_arr = _time_step(view, -1)
+                if mm_key not in mm_cache:
+                    mm_cache[mm_key] = _layer_min_max(view, is_hyd, order, f"{name} layer {temp[1]}")
+                return new_arr, mm_cache[mm_key]
+            new_arr, (vmin, vmax) = await asyncio.to_thread(_first_load)
             if order is not None: new_arr = new_arr[order]
-            data = { 'meshes':  {'type': 'FeatureCollection', 'features': features},
-                'values': functions.encode_array(fmt(new_arr)), 'min_max': [
+            data = {'values': functions.encode_array(fmt(new_arr)), 'n_cells': len(grid), 'min_max': [
                     fmt(np.float64(vmin)).tolist(), fmt(np.float64(vmax)).tolist()
-                ], 'timestamps': [
-                    pd.to_datetime(t, utc=True) for t in data_ds[time_column].data
-                ]
+                ], 'timestamps': _local_timestamps(project_cache, data_ds, time_column, time_zone)
             }
-            data['timestamps'] = [functions.utc_to_local(t, time_zone) for t in data['timestamps']]
-        else: # Update value of polygons
-            fmt = functions.numberFormatter
-            new_arr = await asyncio.to_thread(_time_step, arr, int(temp[2]))
+            if body.get('withMesh', True):               # the browser keeps the mesh: sent only when it has none
+                data['meshes'] = await asyncio.to_thread(_grid_features, project_cache)
+        else: # Update value of polygons: read ONE time step
+            new_arr = await asyncio.to_thread(_time_step, view, int(temp[2]))
             if order is not None: new_arr = new_arr[order]
             data = {'values': functions.encode_array(fmt(new_arr))}
         return await asyncio.to_thread(JSONResponse, {'status': 'ok', 'content': data})   # large mesh JSON: worker thread
