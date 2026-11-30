@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/flatpickr@4.6.13/dist/flatpickr.min.css">
+    <link rel="stylesheet" href="/src_frontend/styles/tabControler.css">
+    <link rel="stylesheet" href="/src_frontend/styles/flowPreparation.css">
+    <link rel="stylesheet" href="/src_frontend/styles/calibration.css">
+</head>
+<body>
+    <div class="wrapper">
+        <section class="main-tab" id="control-tab">
+            <div class="tab-header" id="main-tabs">
+                <div class="tabs-list">
+                    <button class="tab-btn" data-tab="settings-tab">Settings</button>
+                    <button class="tab-btn" data-tab="preparation-tab">Data Preparation</button>
+                    <button class="tab-btn" data-tab="optimization-tab">Result Analysis & Optimization</button>
+                    <button class="tab-btn" data-tab="comparison-tab">Comparison</button>
+                </div>
+            </div>
+            <div class="tabs-content">
+                <!-- Tab 1: Settings -->
+                <div class="tabpanel main-panel" data-panel="settings-tab">
+                    <div class="grid">
+                        <div class="tile" style="grid-column: span 4;"><h3>HYD Scenario</h3>
+                            <div class="row cmp-form">
+                                <div class="field-inline">
+                                    <label for="project-name">HYD Scenario:</label>
+                                    <div class="project-name-wrapper">
+                                        <input type="text" class="project-name" id="project-name" 
+                                            placeholder="Click to select a scenario">
+                                        <ul class="project-list" id="project-list"></ul>
+                                    </div>
+                                    <button id="project-btn">Open Scenario</button>
+                                </div>
+                                <div class="field-inline">
+                                    <label for="sim-start-date">Start Time:</label>
+                                    <input type="text" id="sim-start-date" placeholder="YYYY-mm-dd HH:mm:ss">
+                                </div>
+                                <div class="field-inline">
+                                    <label for="sim-end-date">End Time:</label>
+                                    <input type="text" id="sim-end-date" placeholder="YYYY-mm-dd HH:mm:ss">
+                                </div>
+                            </div>
+                        </div>
+                        <div class="tile" style="grid-column: span 4;"><h3>Observed Measurements</h3>
+                            <div class="row">
+                                <div class="field-inline">
+                                    <button id="observation-btn">Open Observation (*.csv)</button>
+                                    <input type="file" id="observation-file" accept=".csv" hidden>
+                                    <input type="text" id="observation-name">
+                                </div>
+                                <div class="field-inline">
+                                    <label for="observation-start-date">Start:</label>
+                                    <input type="text" id="observation-start-date" placeholder="YYYY-mm-dd HH:mm:ss">
+                                    <label for="observation-end-date">End:</label>
+                                    <input type="text" id="observation-end-date" placeholder="YYYY-mm-dd HH:mm:ss">
+                                </div>
+                            </div>
+                            <div class="table-container">
+                                <table class="attributes-table" id="observation-table">
+                                    <thead><tr>
+                                        <th>Time</th><th>Temperature (°C)</th><th>Depth (m)</th>
+                                    </tr></thead>
+                                    <tbody style="max-height: 150px;">
+                                        <tr>
+                                            <td><input type="text" placeholder="YYYY-mm-dd HH:mm:ss"></td>
+                                            <td><input type="text" placeholder="Temperature (°C)"></td>
+                                            <td><input type="text" placeholder="Depth (m)"></td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <!-- Tab 2: Data Preparation -->
+                <div class="tabpanel main-panel" data-panel="preparation-tab">
+                    <div class="grid">
+                        <div class="tile calibration-ui" style="grid-column: span 4;"><h3>1. Initial Conditions Check</h3>
+                            <div class="row">
+                                <div class="field-inline" style="margin-bottom: 10px;">
+                                    <button id="init-check-btn">1.1. Check Initial Conditions</button>
+                                    <select id="init-station-select">
+                                        <option value="">-- Station --</option>
+                                    </select>
+                                </div>
+                                <div class="init-result" id="init-result">
+                                    <p class="init-hint">Load the observations, then check the model start, initial temperature
+                                        and key settings against the first observed profile before creating the calibration scenarios.</p>
+                                </div>
+                                <h4 style="margin: -15px 0 -20px 0; font-size: 12px;">Base overrides (applied to the baseline, every scenario and the final scenario)</h4>
+                                <div class="table-container">
+                                    <table class="attributes-table" id="overrides-table">
+                                        <thead><tr><th>MDU Key</th><th>Value</th><th>Note</th></tr></thead>
+                                        <tbody style="max-height: 160px;"></tbody>
+                                    </table>
+                                </div>
+                                <div class="field-inline">
+                                    <button id="save-override-btn">1.2. Save Overrides</button>
+                                    <button id="baseline-btn">1.3. Run Baseline</button>
+                                </div>
+                                <div class="field-inline">
+                                    <label for="depth-selection">Depth Selection:</label>
+                                    <input type="text" id="depth-selection" placeholder="5, 10, 30, 40, 50"
+                                        value="5, 10, 30, 40, 50">
+                                    <button id="baseline-eval-btn">1.4. Evaluate Baseline</button>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="tile model-container" style="grid-column: span 4;">
+                            <div class="field-inline"><h3 style="margin-top: 5px;">2. Calibration Parameters</h3>
+                                <div class="row" style="margin-top: -15px;">
+                                    <button type="button" style="font-size: 11px; height: 30px;"
+                                        id="mdu-keys-btn">Get All *.mdu Keys
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="table-container">
+                                <table class="attributes-table" id="mdu-keys-table" style="margin: -5px 0 20px 0;">
+                                    <thead><tr><th>MDU Key</th><th>Value</th><th>Note</th></tr></thead>
+                                    <tbody style="max-height: 160px;"></tbody>
+                                </table>
+                            </div>
+                            <div class="parameter-container"></div>
+                            <p class="init-hint" style="margin-top: 10px;">Multi-value keys (e.g. Cdbreakpoints = 6.3d-4 7.23d-3): use <b>Key_factor</b> to scale all
+                                values, or <b>Key[i]</b> to change only value i (0-based).</p>
+                            <div class="row param-actions">
+                                <div class="field-inline">
+                                    <input type="text" id="custom-param-key" placeholder="MDU key, Key_factor or Key[i]">
+                                    <button id="custom-param-btn">Add Parameter</button>
+                                </div>
+                                <div class="field-inline">
+                                    <label for="iteration-number">Nr. Iterations:</label>
+                                    <input type="number" id="iteration-number" min="1" value="50">
+                                    <button id="iteration-btn">2.1. Run Iterations</button>
+                                </div>
+                                <p class="init-hint" style="margin-top: -10px; font-weight: bold; color: rgb(251, 255, 0);">
+                                    Number of iteration will <b>significantly</b> affect on the simulation time. Please consider this value carefully.
+                                </p>
+                                <div class="field-inline" style="margin-top: -10px;">
+                                    <label style="text-align: center;">From:</label>
+                                    <input type="text" id="iteration-start" value="1">
+                                    <label style="text-align: center;">To:</label>
+                                    <input type="text" id="iteration-end" value="50">
+                                    <button id="run-simulation-btn">2.2. Run Simulations</button>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="tile model-container" style="grid-column: span 8;">
+                            <div class="row log-header">
+                                <h3>3. View Logs</h3>
+                                <button type="button" id="calibration-load-log-btn"
+                                    style="max-width: 180px;">Load the last Iteration Log
+                                </button>
+                                <div class="progress-container" id="progressbar-container">
+                                    <progress id="progressbar" value="0" max="100"></progress>
+                                    <label id="progress-text"></label>
+                                </div>
+                            </div>
+                            <textarea wrap="off" id="calibration-text" placeholder="Logs..." readonly></textarea>
+                        </div>
+                    </div>
+                </div>
+                <!-- Tab 3: Optimization -->
+                <div class="tabpanel main-panel" data-panel="optimization-tab">
+                    <div class="grid">
+                        <div class="tile" style="grid-column: span 2;"><h3>Simulation Station</h3>
+                            <div class="row">
+                                <div class="field-inline">
+                                    <button id="extract-station-btn">Extract Stations from Simulation</button>
+                                    <select id="station-select">
+                                        <option value="">-- Select a station --</option>
+                                    </select>
+                                </div>
+                                <div class="field-inline">
+                                    <label for="criteria-select">Optimization Target:</label>
+                                    <select id="criteria-select">
+                                        <option value="RMSE" selected>Minimize RMSE</option>
+                                        <option value="R2">Maximize R²</option>
+                                    </select>
+                                </div>
+                                <div class="field-inline">
+                                    <label for="weight-select">Weight:</label>
+                                    <select id="weight-select">
+                                        <option value="equal" selected>Equal Weight (All Layers have an equal weight)</option>
+                                        <option value="surface">Surface-Weighted (Higher weight at shallower depths)</option>
+                                        <option value="deep">Deep-Weighted (Higher weight at deeper depths)</option>
+                                    </select>
+                                </div>
+                                <div class="field-inline">
+                                    <button id="summary-btn">Summarize Outputs for Selected Station</button>
+                                    <button id="correlation-btn">Correlation Analysis</button>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="tile" style="grid-column: span 2;"><h3>Surrogate Model</h3>
+                            <div class="row">
+                                <div class="field-inline">
+                                    <label for="surrogate-select">Model:</label>
+                                    <select id="surrogate-select">
+                                        <option value="gaussian-process" selected>Gaussian Process</option>
+                                    </select>
+                                    <button id="surrogate-btn">Run Model</button>
+                                </div>
+                                <div class="field-inline">
+                                    <label for="direction-select">Direction:</label>
+                                    <select id="direction-select">
+                                        <option value="minimize" selected>Minimize Target</option>
+                                        <option value="maximize">Maximize Target</option>
+                                    </select>
+                                </div>
+                                <div class="field-inline">
+                                    <label for="iteration-value">Nr. of Iterations:</label>
+                                    <input type="text" id="iteration-value" value="2000">
+                                    <button id="optimization-btn">Run Optimization</button>
+                                </div>
+                                <div class="progress-container" id="progressbar-optimization-container" style="margin-top: -5px;">
+                                    <progress id="progressbar-optimization" value="0" max="100"></progress>
+                                    <label id="progress-optimization-text"></label>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="tile" style="grid-column: span 4; display: none;" 
+                            id="optimization-results"><h3>Optimization Results</h3>
+                            <div class="parameter-optimal"></div>
+                            <div class="row">
+                                <button id="plot-optimization-btn">Plot Results</button>
+                                <button id="save-optimization-btn">Save Results</button>
+                            </div>
+                        </div>
+                        <div class="tile model-container" id="optimization-log"
+                            style="grid-column: span 8; display: none;"><h3>View Logs</h3>
+                            <textarea wrap="off" id="model-text" placeholder="Logs..." readonly></textarea>
+                        </div>
+                        <div class="tile sensitivity-layout" id="optimization-chart"
+                            style="grid-column: span 8; display: none;"><h3>Optimization Analysis</h3>
+                            <div id="optimization-container"></div>
+                        </div>
+                        <div class="tile sensitivity-layout" id="sensitivity-analysis"
+                            style="grid-column: span 8; display: none;"><h3>Correlation Analysis Results</h3>
+                            <div id="sensitivity-container"></div>
+                        </div>
+                    </div>
+                </div>
+                <!-- Tab 4: Comparison -->
+                <div class="tabpanel main-panel" data-panel="comparison-tab">
+                    <div class="grid">
+                        <div class="tile" style="grid-column: span 3;"><h3>Simulation</h3>
+                            <div class="row cmp-form">
+                                <div class="field-inline">
+                                    <label for="project-name-comparison">Calibrated Scenario:</label>
+                                    <div class="project-name-wrapper">
+                                        <input type="text" class="project-name" id="project-name-comparison"
+                                            placeholder="Click to select the calibrated scenario">
+                                        <ul class="project-list" id="project-list-comparison"></ul>
+                                    </div>
+                                    <button id="project-comparison-btn">Open Simulation</button>
+                                </div>
+                                <div class="field-inline">
+                                    <label for="project-name-initial">Original Scenario:</label>
+                                    <div class="project-name-wrapper">
+                                        <input type="text" class="project-name" id="project-name-initial"
+                                            placeholder="Optional - scenario before calibration">
+                                        <ul class="project-list" id="project-list-initial"></ul>
+                                    </div>
+                                    <button id="project-initial-clear-btn">Clear</button>
+                                </div>
+                                <div class="field-inline">
+                                    <label for="sim-start">Start Time:</label>
+                                    <input type="text" id="sim-start" placeholder="YYYY-mm-dd HH:mm:ss">
+                                </div>
+                                <div class="field-inline">
+                                    <label for="sim-end">End Time:</label>
+                                    <input type="text" id="sim-end" placeholder="YYYY-mm-dd HH:mm:ss">
+                                </div>
+                                <div class="field-inline">
+                                    <label for="depth-comparison">Tested Depth(s):</label>
+                                    <input type="text" id="depth-comparison" placeholder="5, 10, 30, 40, 50"
+                                        value="5, 10, 30, 40, 50">
+                                    <label for="comparison-select">Station:</label>
+                                    <select id="comparison-select">
+                                        <option value="">-- Select a station --</option>
+                                    </select>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="tile" style="grid-column: span 3;"><h3>Observation</h3>
+                            <div class="row">
+                                <div class="field-inline">
+                                    <button id="obs-comparison-btn">Open Observation (*.csv)</button>
+                                    <input type="file" id="obs-comparison-file" accept=".csv" hidden>
+                                    <input type="text" id="obs-comparison-name">
+                                    <button id="comparison-plot-btn">Comparison Plot</button>
+                                </div>
+                                <div class="field-inline">
+                                    <label for="obs-start-date">Start:</label>
+                                    <input type="text" id="obs-start-date" placeholder="YYYY-mm-dd HH:mm:ss">
+                                    <label for="obs-end-date">End:</label>
+                                    <input type="text" id="obs-end-date" placeholder="YYYY-mm-dd HH:mm:ss">
+                                </div>
+                            </div>
+                            <div class="table-container">
+                                <table class="attributes-table" id="obs-table">
+                                    <thead><tr>
+                                        <th>Time</th><th>Temperature (°C)</th><th>Depth (m)</th>
+                                    </tr></thead>
+                                    <tbody style="max-height: 100px;">
+                                        <tr>
+                                            <td><input type="text" placeholder="YYYY-mm-dd HH:mm:ss"></td>
+                                            <td><input type="text" placeholder="Temperature (°C)"></td>
+                                            <td><input type="text" placeholder="Depth (m)"></td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                        <div class="tile" style="grid-column: span 2;" id="override-container"><h3>Calibration Overrides</h3>
+                            <div class="row">
+                                <div class="field-inline">
+                                    <div><input class="param-check" type="checkbox" id="delete-calibration-checkbox"> Delete calibrated scenario</div>
+                                </div>
+                                <button id="override-btn">Overwrite Calibration &#10132; Original Scenario</button>
+                            </div>
+                        </div>
+                        <div class="tile sensitivity-layout" id="plot-container"
+                            style="grid-column: span 8; display: none;"> <h3>Comparison Results</h3>
+                            <div id="comparison-container"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </div>
+    <script src="https://cdn.jsdelivr.net/npm/flatpickr@4.6.13/dist/flatpickr.min.js"></script>
+    <script src="https://cdn.plot.ly/plotly-2.26.1.min.js"></script>
+    <script>
+        flatpickr(".datetime", {
+            enableTime: true, enableSeconds: true, dateFormat: "Y-m-d H:i:S", time_24hr: true,
+            defaultHour: 0, defaultMinute: 0, defaultSecond: 0
+        });
+    </script>
+    <script type="module" src="/src_frontend/services/calibrationManager.js"></script>
+</body>
+</html>
