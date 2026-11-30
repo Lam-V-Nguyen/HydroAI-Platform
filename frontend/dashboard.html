@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/png" href="/src_frontend/images/logo16x16.png" />
+    <title>HydroAI · Water Intelligence Platform</title>
+    <!-- Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400&display=swap" />
+    <!-- Third-party libraries (Leaflet CSS and JS, same version 1.9.4) -->
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/gridstack@10.2.0/dist/gridstack.min.css" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <!-- Styles: old (kept for the widgets) + new (dashboard) -->
+    <link rel="stylesheet" href="/src_frontend/styles/index.css">
+    <link rel="stylesheet" href="/src_frontend/styles/gridLayout.css">
+    <link rel="stylesheet" href="/src_frontend/styles/theme.css">
+    <link rel="stylesheet" href="/src_frontend/styles/layout.css">
+    <link rel="stylesheet" href="/src_frontend/styles/dashboard.css">
+  </head>
+  <body>
+    <div class="app" id="app">
+      <!-- SIDEBAR -->
+      <aside class="sidebar" id="sidebar">
+        <div class="brand">
+          <img src="/src_frontend/images/logo.png" alt="FjordFlow AI logo" />
+          <div class="brand-text">
+            <div class="brand-title">HydroAI</div>
+            <div class="brand-sub">HydroAI Water Platform</div>
+          </div>
+        </div>
+
+        <div class="sidebar-scroll">
+          <!-- Main Navigation -->
+          <nav class="nav" id="nav-main">
+            <button class="nav-item" data-view="overview" title="Overview">
+              <span data-icon="overview"></span><span class="label">Overview</span>
+            </button>
+            <button class="nav-item" data-view="map" title="Map View">
+              <span data-icon="map"></span><span class="label">Map View</span>
+            </button>
+            <button class="nav-item" data-view="workspace" title="Workspace">
+              <span data-icon="workspace"></span><span class="label">Workspace</span>
+              <span class="badge" id="ws-count">0</span>
+            </button>
+          </nav>
+
+          <!-- Model Tools (from toolRegistry.js) -->
+          <div class="nav-section-title">Modelling Tools</div>
+          <nav class="nav" id="nav-tools"></nav>
+
+          <!-- Map Layers (from dashboardMap.js) -->
+          <div class="nav-section-title">
+            <span>Map Layers</span>
+            <button type="button" id="layers-toggle-all">Toggle all</button>
+          </div>
+          <div class="layer-list" id="layer-list"></div>
+
+          <!-- System Options -->
+          <div class="nav-section-title">System</div>
+          <nav class="nav" id="nav-system">
+            <button class="nav-item" id="btn-settings" title="Settings">
+              <span data-icon="settings"></span><span class="label">Settings</span>
+            </button>
+            <button class="nav-item" data-tool="help-docs" title="User Manual">
+              <span data-icon="book"></span><span class="label">User Manual</span>
+            </button>
+            <button class="nav-item" data-tool="about" title="About">
+              <span data-icon="info"></span><span class="label">About</span>
+            </button>
+          </nav>
+        </div>
+
+        <!-- Footer -->
+        <div class="sidebar-footer">
+          <div class="sf-row">
+            <span class="sf-label">Data Source</span>
+            <span class="sf-value"><span class="dot" id="source-dot"></span><span id="data-source">Loading…</span></span>
+          </div>
+          <div class="sf-row">
+            <span class="sf-label">Model Pipeline <span id="pipeline-pct"></span></span>
+            <div class="pipeline" id="pipeline"></div>
+          </div>
+          <div class="sf-row">
+            <span class="sf-label">Project</span>
+            <span class="project-note">...</span>
+          </div>
+          <div class="sf-row">
+            <span class="sf-label">Last Updated</span>
+            <span class="sf-value" id="last-updated">—</span>
+            <span class="time-zone">...</span>
+          </div>
+          <div class="github-last-update">Loading last update...</div>
+          <div class="sf-row storage-meter" id="storage-meter" hidden tabindex="0" aria-label="Storage used">
+            <span class="sf-label">Storage <span class="storage-meter-pct" id="storage-meter-pct"></span></span>
+            <div class="storage-track"><span class="storage-fill" id="storage-meter-fill"></span></div>
+            <span class="storage-tip" id="storage-meter-tip" role="tooltip"></span>
+          </div>
+        </div>
+      </aside>
+
+      <!-- MAIN -->
+      <main class="main">
+        <header class="topbar">
+          <button class="btn icon-only ghost" id="sidebar-toggle" title="Toggle sidebar"><span data-icon="menu"></span></button>
+          <div class="title-block">
+            <h1 id="page-title" style="font-size: x-large;">HydroAI Water Intelligence Dashboard</h1>
+            <p id="page-subtitle">Hydrodynamic &amp; water-quality insight for planning, monitoring and decision-making</p>
+          </div>
+          <div class="toolbar" id="dash-toolbar">
+            <button class="btn project-chip" id="project-chip" title="Change project">
+              <span data-icon="folder"></span><span class="label" id="project-chip-label">demo</span>
+            </button>
+            <label class="date-field waq-field" id="waq-field" title="WAQ scenario options" hidden>
+              <span data-icon="flask"></span>
+              <select id="waq-scenario" aria-label="WAQ scenario"></select>
+            </label>
+            <div class="segmented" id="period-select" role="tablist" aria-label="Analysis window">
+              <button data-period="1d">1D</button>
+              <button data-period="7d">7D</button>
+              <button data-period="30d">30D</button>
+              <button data-period="all" class="active">All</button>
+            </div>
+            <label class="date-field" title="End of the analysis window (within the simulation period)">
+              <span data-icon="calendar"></span>
+              <input type="date" id="end-date" />
+            </label>
+            <button class="btn icon-only" id="btn-refresh" title="Refresh data"><span data-icon="refresh"></span></button>
+            <button class="btn" id="btn-share" title="Copy link to this view"><span data-icon="share"></span><span class="label-optional">Share</span></button>
+            <button class="btn primary" id="btn-filters" title="Alert filters"><span class="label-optional">Filters</span><span data-icon="filter"></span></button>
+          </div>
+        </header>
+
+        <div class="views">
+          <!-- OVERVIEW / MAP VIEW -->
+          <section class="view" id="view-overview">
+            <div class="overview" id="dash-overview">
+
+              <!-- Live weather data panel -->
+              <div class="weather-row">
+                <div class="panel panel-weather" id="panel-weather">
+                  <div class="panel-head">
+                    <div>
+                      <div class="panel-title">Weather Conditions</div>
+                      <div class="panel-sub" id="weather-sub">Live data at the model area</div>
+                    </div>
+                    <div class="mini-selects">
+                      <select id="weather-var" title="Meteorological variable"></select>
+                      <div class="w-sources">
+                        <button type="button" class="w-src-btn" id="weather-source-btn" title="Data sources">Sources</button>
+                        <div class="w-src-pop" id="weather-source-pop"></div>
+                      </div>
+                      <select id="weather-interval" title="Automatic update interval">
+                        <option value="0">Auto-update: off</option>
+                        <option value="10">Every 10 min</option>
+                        <option value="15">Every 15 min</option>
+                        <option value="30">Every 30 min</option>
+                        <option value="60">Every 1 h</option>
+                        <option value="180">Every 3 h</option>
+                      </select>
+                      <button class="btn icon-only small" id="weather-refresh" title="Update now"><span data-icon="refresh"></span></button>
+                    </div>
+                  </div>
+                  <div class="panel-body weather-body">
+                    <div class="weather-now" id="weather-now"></div>
+                    <div class="weather-chart-wrap"><div id="weather-chart"></div></div>
+                  </div>
+                  <div class="weather-note" id="weather-note"></div>
+                </div>
+              </div>
+              
+              <div class="kpi-row" id="kpi-row"></div>  <!-- KPI  -->
+              <div class="dash-grid">
+                <div class="panel panel-map" id="panel-map">
+                  <div id="main-map"></div>
+                  <div class="map-controls">
+                    <div class="map-ctrl-group">
+                      <button id="map-zoom-in" title="Zoom in"><span data-icon="plus"></span></button>
+                      <button id="map-zoom-out" title="Zoom out"><span data-icon="minus"></span></button>
+                    </div>
+                    <div class="map-ctrl-group">
+                      <button id="map-home" title="Zoom to model domain"><span data-icon="home"></span></button>
+                      <button id="map-expand" title="Toggle Map View"><span data-icon="expand"></span></button>
+                    </div>
+                  </div>
+                  <!-- Simulation field selector (HYD / WAQ) -->
+                  <div class="field-picker" id="field-picker">
+                    <select id="field-var" title="Simulated variable"></select>
+                    <select id="field-layer" title="Layer">
+                      <option value="surface">Surface</option>
+                      <option value="bottom">Bottom</option>
+                      <option value="average">Depth-avg</option>
+                    </select>
+                  </div>
+                  <div class="basemap-switch" id="basemap-switch"></div>
+                  <div class="map-legend" id="map-legend"></div>
+                  <div class="map-coords" id="map-coords"></div>
+                  <!-- Time bar -->
+                  <div class="time-bar" id="time-bar">
+                    <button class="tb-btn" id="tb-play" title="Play / pause"><span data-icon="play"></span></button>
+                    <input type="range" id="tb-slider" min="0" max="0" value="0" />
+                    <span class="tb-label" id="tb-label">—</span>
+                  </div>
+                </div>
+
+                <div class="side-col">
+                  <div class="panel panel-profile">
+                    <div class="panel-head">
+                      <div>
+                        <div class="panel-title">Vertical Profile</div>
+                        <div class="panel-sub" id="profile-sub">Select a station on the map</div>
+                      </div>
+                      <div class="mini-selects">
+                        <select id="profile-station" title="Station"></select>
+                        <select id="profile-var" title="Variable"></select>
+                      </div>
+                    </div>
+                    <div class="panel-body"><div id="profile-chart"></div></div>
+                  </div>
+
+                  <div class="panel">
+                    <div class="panel-head">
+                      <div>
+                        <div class="panel-title">Environmental Monitoring</div>
+                        <div class="panel-sub" id="monitor-sub">Lake condition</div>
+                      </div>
+                    </div>
+                    <div class="monitor-grid" id="monitor-grid"></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="bottom-row">
+                <div class="panel">
+                  <div class="panel-head">
+                    <div><div class="panel-title" id="status-title">Water Quality Status</div><div class="panel-sub" id="status-sub">Worst value vs. high limit</div></div>
+                    <div class="tabs" id="status-tabs">
+                      <button data-tab="quality" class="active">Quality</button>
+                      <button data-tab="sources">Sources</button>
+                    </div>
+                  </div>
+                  <div class="panel-body" id="status-body"></div>
+                </div>
+
+                <div class="panel">
+                  <div class="panel-head">
+                    <div><div class="panel-title">Station Time Series</div><div class="panel-sub" id="ts-sub">Simulated at observation stations</div></div>
+                    <div class="mini-selects">
+                      <select id="ts-var" title="Variable"></select>
+                      <select id="ts-layer" title="Layer">
+                        <option value="surface">Surface</option>
+                        <option value="bottom">Bottom</option>
+                        <option value="average">Avg</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="panel-body"><div id="ts-chart"></div></div>
+                </div>
+
+                <div class="panel">
+                  <div class="panel-head">
+                    <div><div class="panel-title">Risk Distribution</div><div class="panel-sub">By check severity</div></div>
+                  </div>
+                  <div class="panel-body">
+                    <div class="donut-wrap"><div id="donut-chart"></div><div class="donut-legend" id="donut-legend"></div></div>
+                  </div>
+                </div>
+
+                <div class="panel">
+                  <div class="panel-head">
+                    <div><div class="panel-title">Recent Alerts</div><div class="panel-sub" id="alerts-sub">Latest warnings</div></div>
+                  </div>
+                  <div class="panel-body"><div class="alert-list" id="alert-list"></div></div>
+                  <div class="panel-foot"><button class="link-btn" id="btn-all-alerts">View all alerts →</button></div>
+                </div>
+              </div>
+
+              <!-- Empty state: the project has no HYD/WAQ results yet -->
+              <div class="empty-card" id="empty-card">
+                <div class="empty-icon"><span data-icon="waves"></span></div>
+                <h2>No simulation results in this project yet</h2>
+                <p>The overview is built from Hydrodynamic (HYD) and Water-quality (WAQ) results.
+                  Complete the modelling steps below; each opens the matching tool in the Workspace.</p>
+                <div class="steps" id="empty-steps"></div>
+                <p class="hint">Developers: <code>Lam Van Nguyen</code> creates synthetic results for testing the dashboard.</p>
+              </div>
+            </div>
+          </section>
+
+          <!-- WORKSPACE (legacy tools on Gridstack) -->
+          <section class="view" id="view-workspace">
+            <div class="workspace-head">
+              <div><h2>Workspace</h2>
+                <p>Modelling tools open as widgets. Drag by the header, resize from the edges.</p>
+              </div>
+              <div style="display:flex; gap:8px">
+                <button class="btn small" id="ws-close-all"><span data-icon="x"></span>Close all</button>
+              </div>
+            </div>
+            <div class="workspace-empty" id="workspace-empty"><h3>No tools open</h3>
+              <div>Pick a modelling tool in the sidebar, or start with one of these:</div>
+              <div class="quick-tools" id="quick-tools"></div>
+            </div>
+            <div class="grid-stack" id="grid-stack"></div>
+          </section>
+        </div>
+      </main>
+    </div>
+
+    <!-- POPOVERS / MODALS -->
+    <div class="popover" id="filters-popover">
+      <div class="pop-section"><h4>Alert severity</h4>
+        <label class="check-row"><input type="checkbox" data-sev="high" checked> High</label>
+        <label class="check-row"><input type="checkbox" data-sev="medium" checked> Medium</label>
+        <label class="check-row"><input type="checkbox" data-sev="info" checked> Info</label>
+      </div>
+      <div class="pop-section"><h4>Category</h4>
+        <div id="filter-categories"></div>
+      </div>
+      <div class="pop-actions">
+        <button class="btn small" id="filters-reset">Reset</button>
+        <button class="btn small primary" id="filters-apply">Apply</button>
+      </div>
+    </div>
+
+    <div class="popover" id="settings-popover" style="width: 300px;">
+      <div class="pop-section"><h4>Account</h4>
+        <div style="display:flex; align-items:center; gap:8px; margin-bottom:8px">
+          <span data-icon="user"></span>
+          <div style="min-width:0; flex:1"><div id="account-name" style="font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">–</div>
+            <div id="account-role" style="font-size:11px; color: var(--muted)"></div>
+            <div id="account-storage" class="account-storage"></div></div>
+        </div>
+        <div style="display:flex; flex-wrap:wrap; gap:6px">
+          <button class="btn small" id="btn-change-password"><span data-icon="lock"></span>Change password</button>
+          <button class="btn small" id="btn-share-project"><span data-icon="share"></span>Share project</button>
+          <button class="btn small" id="btn-admin-users" hidden><span data-icon="users"></span>Manage users</button>
+          <button class="btn small danger" id="btn-logout"><span data-icon="logout"></span>Sign out</button>
+        </div>
+      </div>
+      <div class="pop-section"><h4>Time zone</h4>
+        <input type="text" class="tz-search" id="tz-search" placeholder="Search... (Oslo, New York, UTC)" autocomplete="off">
+        <div id="tz-results" class="tz-results"></div>
+        <div style="font-size:11px; color: var(--muted); margin-top:6px">IANA names. Default comes from the browser.</div>
+      </div>
+      <div class="pop-section"><h4>Alert thresholds</h4>
+        <button class="btn small" id="edit-thresholds"><span data-icon="sliders"></span>Edit thresholds…</button>
+        <div style="font-size:11px; color: var(--muted); margin-top:6px">View and overwrite dashboard_thresholds.json.</div>
+      </div>
+      <div class="pop-section"><h4>Maintenance</h4>
+        <div style="display:flex; flex-direction:column; gap:6px">
+          <button class="btn small" id="reload-thresholds"><span data-icon="refresh"></span>Reload alert thresholds</button>
+          <button class="btn small" id="reset-layout"><span data-icon="grid"></span>Reset workspace layout</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-backdrop" id="share-modal">
+      <div class="modal" style="width:min(560px,100%)">
+        <div class="modal-head"><span data-icon="share"></span><h3 id="share-modal-title">Share project</h3>
+          <button class="btn icon-only ghost" data-close-modal title="Close"><span data-icon="x"></span></button></div>
+        <div class="modal-body" id="share-modal-body"></div>
+      </div>
+    </div>
+    <div class="modal-backdrop" id="password-modal">
+      <div class="modal" style="width:min(420px,100%)">
+        <div class="modal-head"><span data-icon="lock"></span><h3>Change password</h3>
+          <button class="btn icon-only ghost" data-close-modal title="Close"><span data-icon="x"></span></button></div>
+        <form class="modal-body" id="f-change-password" style="display:flex; flex-direction:column; gap:10px">
+          <label style="display:flex; flex-direction:column; gap:4px; font-size:12.5px">Current password<input class="tz-search" name="current" type="password" autocomplete="current-password" required></label>
+          <label style="display:flex; flex-direction:column; gap:4px; font-size:12.5px">New password (min. 10 characters)<input class="tz-search" name="new" type="password" autocomplete="new-password" minlength="10" required></label>
+          <label style="display:flex; flex-direction:column; gap:4px; font-size:12.5px">Repeat new password<input class="tz-search" name="new2" type="password" autocomplete="new-password" minlength="10" required></label>
+          <div id="pw-msg" style="color: var(--sev-high); font-size:12px; min-height:14px"></div>
+          <button class="btn small primary" type="submit" style="align-self:flex-end">Save</button>
+        </form>
+      </div>
+    </div>
+    <div class="modal-backdrop" id="alerts-modal">
+      <div class="modal">
+        <div class="modal-head">
+          <span data-icon="alert"></span><h3>All alerts</h3>
+          <button class="btn icon-only ghost" data-close-modal title="Close"><span data-icon="x"></span></button>
+        </div>
+        <div class="modal-body" id="alerts-modal-body"></div>
+      </div>
+    </div>
+
+    <div class="modal-backdrop" id="thresholds-modal">
+      <div class="modal">
+        <div class="modal-head">
+          <span data-icon="sliders"></span><h3>Alert thresholds</h3>
+          <button class="btn icon-only ghost" data-close-modal title="Close"><span data-icon="x"></span></button>
+        </div>
+        <div class="modal-body" id="thresholds-modal-body"></div>
+        <div class="modal-foot">
+          <button class="btn small" id="thr-reload" title="Discard unsaved edits and read the file again">Reload from file</button>
+          <span style="flex:1"></span>
+          <button class="btn small" data-close-modal>Cancel</button>
+          <button class="btn small primary" id="thr-save">Save (overwrite)</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="toast" id="toast"></div>
+
+    <!-- Loading screen (showOverlay / hideOverlay) -->
+    <div class="loading-container">
+      <div class="spinner"></div>
+      <div class="loading-text">Processing Data. Please wait...</div>
+    </div>
+
+    <script src="https://cdn.plot.ly/plotly-2.26.1.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/gridstack@10.2.0/dist/gridstack-all.js"></script>
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script type="module" src="/src_frontend/services/mainManager.js"></script>
+  </body>
+</html>
