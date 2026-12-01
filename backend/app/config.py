@@ -5,7 +5,7 @@ ENV=development : local machine (http://localhost:8000, cookies do not require H
 ENV=production  : real server behind an HTTPS reverse proxy (Caddy / Nginx) – SECRET_KEY, PUBLIC_URL and Redis are required
 All default paths derive from PROJECT_DES (repository root); each one can be overridden.
 """
-import os, socket, secrets, logging
+import os, socket, secrets, logging, anyio, dask
 from contextlib import asynccontextmanager
 from urllib.parse import urlparse
 from dotenv import load_dotenv
@@ -58,6 +58,9 @@ WAQ_THREADS = int(_env("WAQ_THREADS", "1"))
 WFLOW_THREADS = int(_env("WFLOW_THREADS", "2"))          # Julia threads of one Wflow run (JULIA_NUM_THREADS)
 # Max simulation jobs (HYD run, WAQ run, calibration batch, Wflow run) one user may have running or waiting
 MAX_JOBS_PER_USER = int(_env("MAX_JOBS_PER_USER", "3"))
+# Worker threads for `def` routes / run_in_threadpool (anyio default: 40) and dask threads inside the web process
+THREADPOOL_SIZE = int(_env("THREADPOOL_SIZE", "64"))
+DASK_WORKERS = int(_env("DASK_WORKERS", "4"))
 
 # ============== Web / security ================
 PUBLIC_URL = (_env("PUBLIC_URL", "http://localhost:8000", required=IS_PROD) or "").rstrip("/")
@@ -108,7 +111,7 @@ ADMIN_EMAILS = [e.strip() for e in (_env("ADMIN_EMAILS", "") or "").split(",") i
 
 # ============== Redis ================
 REDIS_URL = _env("REDIS_URL", "redis://localhost:6379/0")
-REQUIRE_REDIS = _bool("REQUIRE_REDIS", IS_PROD)
+REQUIRE_REDIS = _bool("REQUIRE_REDIS", True)          # many routes use Redis locks / hashes directly
 
 # ============== Logging (rotating file + console) ================
 def setup_logging():
@@ -138,6 +141,8 @@ async def lifespan(app):
     from redis.asyncio import Redis
     from services import auth_store, dataset_manager
     auth_store.init_db()
+    anyio.to_thread.current_default_thread_limiter().total_tokens = THREADPOOL_SIZE
+    dask.config.set(scheduler="threads", num_workers=DASK_WORKERS)
     app.state.dataset_manager = dataset_manager.DatasetManager()
     app.state.env, app.state.project_cache = env_mode, {}
     app.state.redis = None

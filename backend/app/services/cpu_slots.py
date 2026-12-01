@@ -20,7 +20,7 @@ cores several times. At most config.MAX_JOBS_PER_USER jobs per user may be runni
 State: one JSON file guarded by an OS file lock -> shared by all uvicorn workers, no Redis needed.
 Leases and jobs of a dead backend process or a dead solver are removed automatically.
 """
-import os, json, time, uuid, threading, asyncio, psutil, msvcrt, subprocess
+import os, json, time, uuid, threading, asyncio, psutil, subprocess
 from contextlib import contextmanager
 from config import DATA_DIR, SOLVER_CORE_BUDGET, SOLVER_RESERVED_CORES
 
@@ -55,6 +55,7 @@ def _locked():
     os.makedirs(_DIR, exist_ok=True)
     with _local_guard, open(_LOCK, "a+b") as f:
         if os.name == "nt":
+            import msvcrt
             while True:
                 try: f.seek(0); msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1); break
                 except OSError: time.sleep(0.05)

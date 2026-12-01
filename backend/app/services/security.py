@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.datastructures import MutableHeaders
 from config import ALLOWED_ORIGINS, MAX_UPLOAD_MB, PROJECT_ROOT, SHOW_ERROR_DETAILS, IS_PROD
 from services.functions import AppError, log_error
 
@@ -31,36 +31,48 @@ def _origin_ok(request: Request) -> bool:
     host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
     return origin in ALLOWED_ORIGINS or urlparse(origin).netloc == host
 
-class SecurityMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next):
-        path = request.url.path
-        if request.method in UNSAFE:
+class SecurityMiddleware:
+    """Pure ASGI middleware (BaseHTTPMiddleware adds overhead to every request and breaks streaming responses)."""
+    def __init__(self, app): self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        request = Request(scope)
+        path, method = scope["path"], scope["method"]
+        if method in UNSAFE:
             if not _origin_ok(request):
-                log.warning("Blocked cross-site %s %s (origin=%s)", request.method, path, request.headers.get("origin"))
-                return JSONResponse({"status": "error", "message": "Cross-site request blocked"}, status_code=403)
+                log.warning("Blocked cross-site %s %s (origin=%s)", method, path, request.headers.get("origin"))
+                return await JSONResponse({"status": "error", "message": "Cross-site request blocked"},
+                    status_code=403)(scope, receive, send)
             cl = request.headers.get("content-length")
             if cl and cl.isdigit() and int(cl) > MAX_UPLOAD_MB * 1024 * 1024:
-                return JSONResponse({"status": "error", "message": f"Upload too large (max {MAX_UPLOAD_MB} MB)"}, status_code=413)
+                return await JSONResponse({"status": "error", "message": f"Upload too large (max {MAX_UPLOAD_MB} MB)"},
+                    status_code=413)(scope, receive, send)
         if path.startswith("/src_backend/"):
             from services.functions import current_user
             if current_user(request) is None:
-                return JSONResponse({"status": "error", "message": "Not authenticated"}, status_code=401)
+                return await JSONResponse({"status": "error", "message": "Not authenticated"},
+                    status_code=401)(scope, receive, send)
         t0 = time.perf_counter()
-        response = await call_next(request)
-        h = response.headers
-        h.setdefault("X-Content-Type-Options", "nosniff")
-        h.setdefault("X-Frame-Options", "SAMEORIGIN")              # same-origin widget iframes keep working
-        h.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        h.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-        if IS_PROD: h.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-        if path.startswith(("/auth/", "/login", "/admin")): h["Cache-Control"] = "no-store"
-        # UI files (JS/CSS/HTML, also inside the tool iframes): always revalidate with the server, so an edited
-        # file is used on the next load. Unchanged files still come from the cache (304 Not Modified, no re-download).
-        elif path.startswith(("/src_frontend/", "/src_backend/")) or path.endswith(".html") or path in ("/", "/dashboard"):
-            h.setdefault("Cache-Control", "no-cache")
+
+        async def send_wrapper(message):
+            if message["type"] == "http.response.start":
+                h = MutableHeaders(scope=message)
+                h.setdefault("X-Content-Type-Options", "nosniff")
+                h.setdefault("X-Frame-Options", "SAMEORIGIN")              # same-origin widget iframes keep working
+                h.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+                h.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+                if IS_PROD: h.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+                if path.startswith(("/auth/", "/login", "/admin")): h["Cache-Control"] = "no-store"
+                # UI files: always revalidate (304 when unchanged), so an edited file is used on the next load
+                elif path.startswith(("/src_frontend/", "/src_backend/")) or path.endswith(".html") or path in ("/", "/dashboard"):
+                    h.setdefault("Cache-Control", "no-cache")
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
         dt = (time.perf_counter() - t0) * 1000
-        if dt > 5000: log.info("Slow request %s %s: %.0f ms", request.method, path, dt)
-        return response
+        if dt > 5000: log.info("Slow request %s %s: %.0f ms", method, path, dt)
 
 def install(app: FastAPI):
     app.add_middleware(SecurityMiddleware)

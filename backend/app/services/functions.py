@@ -1,4 +1,4 @@
-import os, json, chardet, asyncio, stat, time, re, shapely
+import os, json, chardet, asyncio, stat, time, re, shapely, threading
 import shutil, base64, signal, subprocess, gc, logging, contextvars, secrets as _secrets
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.responses import Response
@@ -10,7 +10,7 @@ from config import PROJECT_ROOT, COOKIE_NAME, SHOW_ERROR_DETAILS, \
 from uuid import uuid4
 from shapely.geometry import Polygon, MultiPolygon
 import numpy as np, xarray as xr, pandas as pd
-import geopandas as gpd, dask.array as da
+import geopandas as gpd, dask, dask.array as da
 from geopandas.array import GeometryArray
 from services import constants, cpu_slots
 from zoneinfo import available_timezones, ZoneInfo
@@ -20,22 +20,37 @@ from typing import Sequence, overload
 
 _SKIP_PREFIXES = ("posix/", "right/", "SystemV/", "US/", "Etc/")
 _SKIP_EXACT = {
-    "Factory", "localtime", "GMT", "GMT+0", "GMT-0", "GMT0",
-    "Greenwich", "Universal", "UCT", "Zulu",
+    "Factory", "localtime", "GMT", "GMT+0", "GMT-0", "GMT0", "Greenwich", "Universal", "UCT", "Zulu",
 }
 MENU_FLAGS = ('spatial_map', 'single_layer', 'multi_layer', 'hide_map')
+_PATH_LOCKS: dict = {}
+_PATH_LOCKS_GUARD = threading.Lock()
+_log = logging.getLogger("fjord")
+
+
+def path_lock(path: str) -> "threading.RLock":
+    """One re-entrant lock per file / folder: requests that write the same output run one after the other
+    (they used to be serialised by blocking the event loop; in worker threads they would overwrite each other)."""
+    key = os.path.normcase(os.path.abspath(path))
+    with _PATH_LOCKS_GUARD:
+        return _PATH_LOCKS.setdefault(key, threading.RLock())
 
 def encoding_detect(file_path: str) -> str:
-    encoding = 'utf-8'
-    if not os.path.exists(file_path) or not os.path.isfile(file_path): return encoding
-    with open(file_path, 'rb') as f:
-        raw_data = f.read()
-        result = chardet.detect(raw_data)
-        detected = result.get('encoding')
-        if detected: encoding = detected
-    return encoding
-
-_log = logging.getLogger("fjord")
+    """Encoding that decodes the WHOLE file: UTF-8 when possible (fast C decoder), else chardet's guess around the
+    first non-UTF-8 byte when it is confident, else cp1252 (Windows / Norwegian text), else latin-1 (never fails)."""
+    if not os.path.isfile(file_path): return 'utf-8'
+    with open(file_path, 'rb') as f: raw = f.read()
+    try:
+        raw.decode('utf-8'); return 'utf-8'
+    except UnicodeDecodeError as e:
+        guess = chardet.detect(raw[max(0, e.start - 32768): e.start + 32768])
+    enc = guess.get('encoding') if (guess.get('confidence') or 0) >= 0.5 else None
+    for cand in (enc, 'cp1252'):
+        if not cand: continue
+        try:
+            raw.decode(cand); return cand
+        except (UnicodeDecodeError, LookupError): pass
+    return 'latin-1'
 
 # log files shown in the page
 # A browser <textarea> with several MB of text freezes the page, and reading a big file inside an async route blocks
@@ -785,12 +800,12 @@ def checkVariables(data: xr.Dataset, variablesNames: str) -> bool:
     if variablesNames not in data.variables: return False
     var = data[variablesNames]
     if var.size == 0: return False # Empty variable
-    # Check if all values are NaN in a sample slice
-    if np.isnan(var.data.compute()).all(): return False
-    # Check if min and max are the same value
-    vmin, vmax = var.min(skipna=True).compute(), var.max(skipna=True).compute()
-    if float(vmin) < -900 and float(vmax) < -900: return False
-    return bool(float(vmin) != float(vmax))
+    # min and max in ONE streamed pass (no full array in memory); all-NaN -> min/max are NaN
+    vmin, vmax = dask.compute(var.min(skipna=True), var.max(skipna=True))
+    vmin, vmax = float(vmin), float(vmax)
+    if np.isnan(vmin) or np.isnan(vmax): return False
+    if vmin < -900 and vmax < -900: return False
+    return bool(vmin != vmax)
 
 def getVariablesNames(out_files: list, model_type: str='', filename: str='') -> dict:
     result = {}
@@ -1156,14 +1171,12 @@ def layerCounter(data_map: xr.Dataset, type: str='hyd') -> dict:
         ucx = data_map['mesh2d_ucx'].data
         ucy = data_map['mesh2d_ucy'].data
         ucm = data_map['mesh2d_ucmag'].data
+        # Layers that are all-NaN in ucx, ucy or ucmag: ONE streamed pass over each variable for all layers
+        empty = da.isnan(ucx).all(axis=(0, 1)) | da.isnan(ucy).all(axis=(0, 1)) | da.isnan(ucm).all(axis=(0, 1))
+        empty = np.asarray(empty.compute() if hasattr(empty, "compute") else empty)
         for i in reversed(range(len(z_layer))):
-            # Use dask to speed up, keep lazy-load
             counter = len(z_layer)-i-1
-            ucx_i = ucx[:, :, i].compute()
-            ucy_i = ucy[:, :, i].compute()
-            ucm_i = ucm[:, :, i].compute()
-            # Check if all values are nan
-            if (np.isnan(ucx_i).all() or np.isnan(ucy_i).all() or np.isnan(ucm_i).all()): continue
+            if empty[i]: continue
             layers[str(counter)] = f'Depth: {z_layer[i]} m'
     else:
         layers['-1'] = 'Average'
@@ -1319,10 +1332,7 @@ def timeseriesCreator(data_his: xr.Dataset, key: str, time_zone: str, timeColumn
         columns = ['Cross-section'] # Used for cross-section
         temp = key.replace('_crs', '')
     if name not in data_his.variables.keys(): return pd.DataFrame()
-    index = [
-        utc_to_local(pd.to_datetime(i, utc=True), time_zone) 
-        for i in data_his[timeColumn].data
-    ]
+    index = utc_to_local(pd.DatetimeIndex(pd.to_datetime(data_his[timeColumn].values, utc=True)), time_zone)
     df = pd.DataFrame(
         index=index, data=numberFormatter(data_his[temp].data.compute()), columns=columns
     ).reset_index()
@@ -1344,9 +1354,9 @@ def vectorComputer(data_map: xr.Dataset, value_type: str,
         ucm = data_map['mesh2d_ucmaga'].isel(time=step).values
     else:
         # Velocity for specific layer
-        ucx = data_map['mesh2d_ucx'].isel(time=step).values[:, row_idx]
-        ucy = data_map['mesh2d_ucy'].isel(time=step).values[:, row_idx]
-        ucm = data_map['mesh2d_ucmag'].isel(time=step).values[:, row_idx]
+        ucx = data_map['mesh2d_ucx'].isel(time=step)[:, row_idx].values
+        ucy = data_map['mesh2d_ucy'].isel(time=step)[:, row_idx].values
+        ucm = data_map['mesh2d_ucmag'].isel(time=step)[:, row_idx].values
     # Get indices of non-nan values
     col_idx = np.where(~np.isnan(ucx) & ~np.isnan(ucy) & ~np.isnan(ucm))
     # Coordinates (filtered)
@@ -1368,10 +1378,7 @@ def selectInsitu(data_his: xr.Dataset, data_map: xr.Dataset,
     names = [x.decode('utf-8').strip() for x in data_his[type].data.compute()]
     if stationId not in names: return pd.DataFrame()
     idx = names.index(stationId)
-    index = [
-        utc_to_local(pd.to_datetime(id, utc=True), time_zone) 
-        for id in data_his['time'].data
-    ]
+    index = utc_to_local(pd.DatetimeIndex(pd.to_datetime(data_his['time'].values, utc=True)), time_zone)
     if type == 'station_name':
         result = pd.DataFrame(index=index)
         z_layer = numberFormatter(data_map['mesh2d_layer_z'].data.compute())

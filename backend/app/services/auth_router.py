@@ -1,5 +1,5 @@
 """
-auth_router.py – Sign in / out, invitations, access requests, forgotten passwords, user administration.
+auth_router.py - Sign in / out, invitations, access requests, forgotten passwords, user administration.
 
 Pages:   GET /login (sign in · request access · forgot password · set password from a link)   GET /admin
 API:     POST /auth/login · /auth/logout · GET /auth/me · POST /auth/change_password
@@ -57,8 +57,7 @@ def admin_page(request: Request):
 
 #  sign in
 @router.post("/auth/login")
-async def auth_login(request: Request):
-    body = await _json(request)
+def auth_login(request: Request, body: dict = Depends(_json)):
     username, password, ip = (body.get("username") or "").strip().lower(), body.get("password") or "", _ip(request)
     if not username or not password: return _fail("Enter username and password")
     if store.too_many_fails(username, ip):
@@ -104,10 +103,9 @@ def auth_storage(request: Request):
     return _ok(storage=storage.status(user.username, user.is_admin))
 
 @router.post("/auth/change_password")
-async def auth_change_password(request: Request):
+def auth_change_password(request: Request, body: dict = Depends(_json)):
     user = current_user(request)
     if user is None: return _fail("Not authenticated", 401)
-    body = await _json(request)
     if store.verify_password(user.username, body.get("current") or "") is None: return _fail("Current password is wrong")
     try: store.set_password(user.username, body.get("new") or "")
     except store.AuthError as e: return _fail(str(e))
@@ -118,9 +116,8 @@ async def auth_change_password(request: Request):
 
 #  self-service
 @router.post("/auth/request_access")
-async def auth_request_access(request: Request):
+def auth_request_access(request: Request, body: dict = Depends(_json)):
     if not SELF_REGISTRATION: return _fail("Self-registration is disabled. Contact the administrator.", 403)
-    body = await _json(request)
     if (body.get("website") or "").strip(): return _ok(message="Request received.")          # bot trap (hidden field)
     try:
         if not store.check_email(body.get("email")): raise store.AuthError("E-mail is required")
@@ -137,8 +134,7 @@ async def auth_request_access(request: Request):
     return _ok(message="Request received. You will get an e-mail when an administrator has approved your account.")
 
 @router.post("/auth/forgot")
-async def auth_forgot(request: Request):
-    body = await _json(request)
+def auth_forgot(request: Request, body: dict = Depends(_json)):
     who = (body.get("email") or body.get("username") or "").strip().lower()
     user = store.get_user_by_email(who) or store.get_user(who)
     # Always the same answer: never reveal whether an account exists
@@ -160,8 +156,7 @@ def auth_token_info(token: str, kind: str):
     return _ok(username=user.username, full_name=user.full_name, kind=kind)
 
 @router.post("/auth/set_password")
-async def auth_set_password(request: Request):
-    body = await _json(request)
+def auth_set_password(request: Request, body: dict = Depends(_json)):
     kind = body.get("kind")
     if kind not in ("invite", "reset"): return _fail("Invalid link")
     try: user = store.consume_token(body.get("token") or "", kind, body.get("password") or "")
@@ -180,9 +175,8 @@ def admin_users(admin: str = Depends(require_admin)):
                default_quota_gb=USER_QUOTA_GB)
 
 @router.post("/auth/admin/quota")
-async def admin_quota(request: Request, admin: str = Depends(require_admin)):
+def admin_quota(request: Request, admin: str = Depends(require_admin), body: dict = Depends(_json)):
     """Per-user storage quota in GB: number (0 = unlimited) or empty = default of .env (USER_QUOTA_GB)."""
-    body = await _json(request)
     username = (body.get("username") or "").strip().lower()
     if store.get_user(username) is None: return _fail("Unknown user")
     gb = body.get("quota_gb")
@@ -193,8 +187,7 @@ async def admin_quota(request: Request, admin: str = Depends(require_admin)):
     return _ok(storage=storage.status(username, u.is_admin))
 
 @router.post("/auth/admin/invite")
-async def admin_invite(request: Request, admin: str = Depends(require_admin)):
-    body = await _json(request)
+def admin_invite(request: Request, body: dict = Depends(_json), admin: str = Depends(require_admin)):
     try:
         user = store.create_user(body.get("username", ""), email=body.get("email"), role=body.get("role", "user"),
             status="invited", full_name=body.get("full_name", ""), organisation=body.get("organisation", "")
@@ -208,8 +201,7 @@ async def admin_invite(request: Request, admin: str = Depends(require_admin)):
     return _ok(user=user.public(), link=None if sent else link, mailed=sent)
 
 @router.post("/auth/admin/approve")
-async def admin_approve(request: Request, admin: str = Depends(require_admin)):
-    body = await _json(request)
+def admin_approve(request: Request, body: dict = Depends(_json), admin: str = Depends(require_admin)):
     try: user = store.update_user(body.get("username", ""), status="active", role=body.get("role"))
     except store.AuthError as e: return _fail(str(e))
     store.audit("user_approved", actor=admin, target=user.username, ip=_ip(request))
@@ -221,8 +213,7 @@ async def admin_approve(request: Request, admin: str = Depends(require_admin)):
     return _ok(user=user.public())
 
 @router.post("/auth/admin/update")
-async def admin_update(request: Request, admin: str = Depends(require_admin)):
-    body = await _json(request)
+def admin_update(request: Request, admin: str = Depends(require_admin), body: dict = Depends(_json)):
     try:
         user = store.update_user(body.get("username", ""), role=body.get("role"), status=body.get("status"),
             email=body.get("email"), full_name=body.get("full_name"), organisation=body.get("organisation")
@@ -234,9 +225,8 @@ async def admin_update(request: Request, admin: str = Depends(require_admin)):
     return _ok(user=user.public())
 
 @router.post("/auth/admin/reset_link")
-async def admin_reset_link(request: Request, admin: str = Depends(require_admin)):
+def admin_reset_link(request: Request, body: dict = Depends(_json), admin: str = Depends(require_admin)):
     """Create a new password link (or resend the invitation) - e-mailed when SMTP is set up, always returned to the admin."""
-    body = await _json(request)
     user = store.get_user(body.get("username", ""))
     if user is None: return _fail("User not found", 404)
     kind = "invite" if user.status == "invited" else "reset"
@@ -251,8 +241,7 @@ async def admin_reset_link(request: Request, admin: str = Depends(require_admin)
     return _ok(link=link, mailed=sent, kind=kind, expires_hours=INVITE_HOURS if kind == "invite" else RESET_HOURS)
 
 @router.post("/auth/admin/delete")
-async def admin_delete(request: Request, admin: str = Depends(require_admin)):
-    body = await _json(request)
+def admin_delete(request: Request, admin: str = Depends(require_admin), body: dict = Depends(_json)):
     if (body.get("username") or "").lower() == admin: return _fail("You cannot delete your own account")
     try: store.delete_user(body.get("username", ""))
     except store.AuthError as e: return _fail(str(e))
@@ -299,10 +288,9 @@ def shares_of_project(project: str, request: Request):
     return _ok(owner=owner, project=name, can_manage=True, shares=store.list_shares(owner=owner, project=name))
 
 @router.post("/auth/shares/add")
-async def shares_add(request: Request):
+def shares_add(request: Request, body: dict = Depends(_json)):
     user = _signed_in(request)
     if not user.can_write: return _fail("Read-only accounts cannot share projects", 403)
-    body = await _json(request)
     owner, name = _owned_project(body.get("project") or "", user)
     try: share = store.add_share(owner, name, body.get("username"), body.get("access", "view"), user.username)
     except store.AuthError as e: return _fail(str(e))
@@ -318,9 +306,8 @@ async def shares_add(request: Request):
     return _ok(share=share, shares=store.list_shares(owner=owner, project=name))
 
 @router.post("/auth/shares/remove")
-async def shares_remove(request: Request):
+def shares_remove(request: Request, body: dict = Depends(_json)):
     user = _signed_in(request)
-    body = await _json(request)
     owner, name = split_project_ref(body.get("project") or "", user.username)
     grantee = (body.get("username") or "").lower()
     # owner / admin may remove anyone; a user may also leave a project shared with them

@@ -5,7 +5,8 @@ from zipfile import ZipFile, ZIP_DEFLATED
 from fastapi import APIRouter, Request, Depends, UploadFile, File, Form, Response, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.concurrency import run_in_threadpool
-from services import functions, data_functions, flow_functions, yml_update, era5_function, constants, secretbox, cpu_slots, sim_state
+from services import functions, data_functions, flow_functions, yml_update, \
+    era5_function, constants, secretbox, cpu_slots, sim_state
 from config import PROJECT_ROOT, SOURCE_BACKEND
 import geopandas as gpd, pandas as pd, numpy as np
 from services.data_functions import Regnbyge as regnbyge, regnbyge_result
@@ -17,6 +18,7 @@ from rio_tiler.utils import render
 from rio_tiler.errors import TileOutsideBounds
 
 router, processes = APIRouter(), {}
+TILE_HEADERS = {"Cache-Control": "private, max-age=3600"}     # map tiles: browser may reuse them for 1 h
 sim_state.mirror(processes, "data")          # status visible to every uvicorn worker
 
 def _is_active(info):
@@ -100,7 +102,7 @@ async def load_client(request: Request, user=Depends(functions.basic_auth)):
     return JSONResponse({'content': content})
     
 @router.post("/reset_station")
-def reset_station(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
+def reset_station(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         source_dir = os.path.join(PROJECT_ROOT, project_name, body.get('keyType'))
@@ -112,7 +114,7 @@ def reset_station(request: Request, body: dict = Depends(functions.json_body), u
     except Exception as e: functions.error('/reset_station', e)
 
 @router.post("/init_station")
-def init_station(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
+def init_station(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
         key, client_name = body.get('key'), body.get('clientName', '')
         client_secret, client_username = body.get('clientSecret', ''), body.get('clientUserName', '')
@@ -302,8 +304,7 @@ async def download_point_weather(request: Request, user=Depends(functions.basic_
     return JSONResponse({"status": "ok", "message": "Weather downloading started."})
 
 @router.post("/cancel_download_era5")
-async def cancel_download_era5(request: Request, user=Depends(functions.basic_auth)):
-    body = await request.json()
+def cancel_download_era5(user=Depends(functions.basic_auth), body: dict = Depends(functions.json_body)):
     project_name, _ = functions.project_definer(body.get("projectName"), user)
     info = processes.get(f"{project_name}:{body.get('key')}")
     if info is None or not _is_active(info): return JSONResponse({"status": "idle", "message": "No download running."})
@@ -351,7 +352,8 @@ async def cds_clear_queue(request: Request, user=Depends(functions.basic_auth)):
             f"{', '.join(k.split(':', 1)[1] for k in still_running)}.")
     parts.append(f"Removed {n} queued/running ERA5 request(s) from CDS.")
     return JSONResponse({"status": "ok", "message": " ".join(parts),
-        "cancelled": cancelled, "removed": n})
+        "cancelled": cancelled, "removed": n}
+    )
 
 @router.post("/upload_era5_csv")
 def upload_era5_csv(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
@@ -371,9 +373,8 @@ def upload_era5_csv(request: Request, body: dict = Depends(functions.json_body),
     except Exception as e: functions.error('/upload_era5_csv', e)
 
 @router.post("/save_era5")
-async def save_era5(request: Request):
+def save_era5(body: dict = Depends(functions.json_body)):
     try:
-        body = await request.json()
         data = body.get('data')
         df = pd.DataFrame(data['rows'], columns=data['columns'])
         df = df.dropna(subset=['Time'], how='any')
@@ -396,19 +397,22 @@ async def stations_met(request: Request, user=Depends(functions.basic_auth)):
             if key_process in processes and processes[key_process]["status"] == "running":
                 return JSONResponse({"status": "running", "message": 'Data downloading in progress.'})
             params = {"types": "SensorSystem"}
-            response = await run_in_threadpool(requests.get, url, params=params, auth=(client_name, ""), timeout=30)
-            response.raise_for_status()
-            data = response.json()
-            df = pd.DataFrame(data["data"]).drop(columns=['@type'])
-            df['geometry'] = df['geometry'].apply(lambda x: x['coordinates'] if isinstance(x, dict) and 'coordinates' in x else None)
-            gdf = gpd.GeoDataFrame(
-                df, geometry=gpd.points_from_xy(
-                    df['geometry'].apply(lambda x: x[0] if x else None), df['geometry'].apply(lambda x: x[1] if x else None)
-                ), crs='EPSG:4326'
-            )
-            gdf = gdf.dropna(subset=['geometry'], how='any')
-        if gdf.empty: return JSONResponse({'status': 'error', 'message': f"No '{key}' data available."})
-        content = {'length': len(gdf), 'point': functions.clean_json_value(json.loads(gdf.to_json()))}
+            def _fetch():                                 # download + parse + GeoJSON: worker thread
+                response = requests.get(url, params=params, auth=(client_name, ""), timeout=30)
+                response.raise_for_status()
+                data = response.json()
+                df = pd.DataFrame(data["data"]).drop(columns=['@type'])
+                df['geometry'] = df['geometry'].apply(lambda x: x['coordinates'] if isinstance(x, dict) and 'coordinates' in x else None)
+                gdf = gpd.GeoDataFrame(
+                    df, geometry=gpd.points_from_xy(
+                        df['geometry'].apply(lambda x: x[0] if x else None), df['geometry'].apply(lambda x: x[1] if x else None)
+                    ), crs='EPSG:4326'
+                )
+                gdf = gdf.dropna(subset=['geometry'], how='any')
+                if gdf.empty: return None
+                return {'length': len(gdf), 'point': functions.clean_json_value(json.loads(gdf.to_json()))}
+            content = await run_in_threadpool(_fetch)
+        if content is None: return JSONResponse({'status': 'error', 'message': f"No '{key}' data available."})
         return JSONResponse({'status': 'ok', 'content': content})
     except Exception as e: functions.error('/stations_met', e)
 
@@ -420,24 +424,20 @@ async def met_parameters(request: Request):
         params, api_key = {"sources": ",".join(body.get('ids')) }, body.get('apiKey')
         redis, key_process = request.app.state.redis, f"met_parameters"
         lock = redis.lock(key_process, timeout=1000, blocking_timeout=10)
-        async with lock:
-            response = await run_in_threadpool(requests.get, url, params=params, auth=(api_key, ""), timeout=30)
+        def _fetch():                                     # download + parse: worker thread
+            response = requests.get(url, params=params, auth=(api_key, ""), timeout=30)
             response.raise_for_status()
-            data = response.json()
-            df, vars = pd.DataFrame(data["data"]), set()
-            for i in df['elementId'].values:
-                vars.add(i)
-        if df.empty: return JSONResponse({'status': 'ok', 'content': []})
-        df = df.loc[df['elementId'].isin(vars)]
-        df = df[['elementId', 'unit']].dropna().drop_duplicates()
-        content = df.values.tolist()
+            df = pd.DataFrame(response.json()["data"])
+            if df.empty: return []
+            return df[['elementId', 'unit']].dropna().drop_duplicates().values.tolist()
+        async with lock:
+            content = await run_in_threadpool(_fetch)
         return JSONResponse({'status': 'ok', 'content': content})
     except Exception as e: functions.error('/met_parameters', e)
 
 @router.post("/save_weather_csv")
-async def save_weather_csv(request: Request):
+def save_weather_csv(body: dict = Depends(functions.json_body)):
     try:
-        body = await request.json()
         ids, data = body.get('ids'), body.get('data')
         df = pd.DataFrame(data['rows'], columns=data['columns'])
         df = df.dropna(subset=['Time'], how='any')
@@ -509,14 +509,17 @@ async def stations_nve(request: Request, user=Depends(functions.basic_auth)):
             if key_process in processes and processes[key_process]["status"] == "running":
                 return JSONResponse({"status": "running", "message": 'Data downloading in progress.'})
             headers = {"X-API-Key": client_name, "Accept": "application/json"}
-            response = await run_in_threadpool(requests.get, url, headers=headers, timeout=30); response.raise_for_status()
-            data = response.json(); df = pd.DataFrame(data["data"])
-            gdf = gpd.GeoDataFrame(
-                df, geometry=gpd.points_from_xy(x=df['longitude'], y=df['latitude']), crs='EPSG:4326'
-            )
-            gdf = gdf.dropna(subset=['geometry'], how='any')
-        if gdf.empty: return JSONResponse({'status': 'error', 'message': f"No '{key}' data available."})
-        content = {'length': len(gdf), 'point': functions.clean_json_value(json.loads(gdf.to_json()))}
+            def _fetch():                                 # download + parse + GeoJSON: worker thread
+                response = requests.get(url, headers=headers, timeout=30); response.raise_for_status()
+                df = pd.DataFrame(response.json()["data"])
+                gdf = gpd.GeoDataFrame(
+                    df, geometry=gpd.points_from_xy(x=df['longitude'], y=df['latitude']), crs='EPSG:4326'
+                )
+                gdf = gdf.dropna(subset=['geometry'], how='any')
+                if gdf.empty: return None
+                return {'length': len(gdf), 'point': functions.clean_json_value(json.loads(gdf.to_json()))}
+            content = await run_in_threadpool(_fetch)
+        if content is None: return JSONResponse({'status': 'error', 'message': f"No '{key}' data available."})
         return JSONResponse({'status': 'ok', 'content': content})
     except Exception as e: functions.error('/stations_nve', e)
 
@@ -601,7 +604,7 @@ async def upload_terrain(projectName: str = Form(...), folder: str = Form(...),
         dem_dir = os.path.join(PROJECT_ROOT, project_name, folder)
         if not os.path.exists(dem_dir): os.makedirs(dem_dir, exist_ok=True)
         terrain_path = os.path.normpath(os.path.join(dem_dir, f"{fileName}.tif"))
-        content = data_functions.prepare_terrain(project_name, terrain_path)
+        content = await run_in_threadpool(data_functions.prepare_terrain, project_name, terrain_path)
         return JSONResponse(content)
     except Exception as e: functions.error('/upload_terrain', e)
 
@@ -617,7 +620,7 @@ def hyd_terrain_tiles(project_name: str, file_path: str, z: int, x: int, y: int,
     if os.path.commonpath([project_root, cog_path]) != project_root:
         return JSONResponse({"status": "error", "message": "Invalid file path."}, status_code=400)
     if not os.path.isfile(cog_path):
-        return JSONResponse({"status": "error", "message": f"File not found: {cog_path}"}, status_code=404)
+        return JSONResponse({"status": "error", "message": "File not found."}, status_code=404)
     try:
         Reader = cast(Any, _Reader)
         with Reader(cog_path) as src:
@@ -626,15 +629,14 @@ def hyd_terrain_tiles(project_name: str, file_path: str, z: int, x: int, y: int,
                 empty_data = np.zeros((1, 256, 256), dtype=np.uint8)
                 empty_mask = np.zeros((256, 256), dtype=np.uint8)
                 image = render(empty_data, mask=empty_mask)
-                return Response(content=image, media_type="image/png")
+                return Response(content=image, media_type="image/png", headers=TILE_HEADERS)
             image = render(tile.data, mask=tile.mask, img_format="png", colormap=cmap.get("terrain"))
-        return Response(content=image, media_type="image/png")
+        return Response(content=image, media_type="image/png", headers=TILE_HEADERS)
     except Exception as e: functions.error('/hyd_terrain_tiles', e)
 
 @router.post("/hyd_stream_upload")
-async def hyd_stream_upload(request: Request, user=Depends(functions.basic_auth)):
+def hyd_stream_upload(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
-        body = await request.json()
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         folder, file_name, threshold = body.get('folder'), body.get('fileName'), int(body.get('threshold'))
         content = data_functions.stream_detector(project_name, folder, file_name, threshold)
@@ -722,18 +724,15 @@ async def wflow_model(request: Request, user=Depends(functions.basic_auth)):
                 now = time.time()
                 processes[key_process] = {"status": "running", "message": "Checking inputs for Wflow...",
                     "started_at": now, "heartbeat": now}
-                thread = threading.Thread(
-                    target=flow_functions.wflow_check, 
-                    args=(project_name, processes, key_process, flow_name, body.get('logFile')), daemon=True
-                )
-                thread.start(); thread.join()
+                await run_in_threadpool(flow_functions.wflow_check,
+                    project_name, processes, key_process, flow_name, body.get('logFile'))
                 if processes[key_process]["status"] != "finished":
                     return JSONResponse({"status": "error", "message": processes[key_process]["message"]})
-                result = yml_update.YML_updater(lib_path, wflow_dir, des_path)
+                result = await run_in_threadpool(yml_update.YML_updater, lib_path, wflow_dir, des_path)
                 if result is None: 
                     point_path = os.path.join(flow_dir, "catchment", "outlet.geojson")
                     if os.path.exists(point_path):
-                        gdf = gpd.read_file(point_path)
+                        gdf = await run_in_threadpool(gpd.read_file, point_path)
                         lat, lon = gdf.geometry.y[0], gdf.geometry.x[0]
                     else: lat, lon = '', ''
                     return JSONResponse({"status": "ok", 'content': {'lat_lon': [lat, lon]}})

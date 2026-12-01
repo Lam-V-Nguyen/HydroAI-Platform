@@ -154,11 +154,13 @@ async def dashboard_station(request: Request, user=Depends(functions.basic_auth)
     try:
         body = await _body(request)
         project = _project(body, user)
-        pr = dres.ProjectResults(project)
-        times = pr.times(body.get("source", "hyd"))
-        start, end, _ = dfn.resolve_window(times, body.get("end"), body.get("period", "7d"))
-        data = await asyncio.to_thread(pr.station_series, body.get("source", "hyd"), 
-            body.get("name"), body.get("layer", "surface"), start, end, body.get("stations"))
+        def _series():                                    # open dataset + time window + read: worker thread
+            pr = dres.ProjectResults(project)
+            times = pr.times(body.get("source", "hyd"))
+            start, end, _ = dfn.resolve_window(times, body.get("end"), body.get("period", "7d"))
+            return pr.station_series(body.get("source", "hyd"),
+                body.get("name"), body.get("layer", "surface"), start, end, body.get("stations"))
+        data = await asyncio.to_thread(_series)
         return {"status": "ok", **data}
     except Exception as e: functions.error("/dashboard/station", e)
 

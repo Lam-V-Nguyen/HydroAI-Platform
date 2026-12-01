@@ -1,11 +1,11 @@
-import os, shutil, zipfile, json, msgpack, math, asyncio, httpx
+import os, shutil, zipfile, json, msgpack, math, asyncio, httpx, dask
 from fastapi.concurrency import run_in_threadpool
 from fastapi import APIRouter, UploadFile, File, Form, Depends, Request, HTTPException, Query
 from fastapi.responses import JSONResponse
 from config import PROJECT_ROOT
 from services import functions, constants, grid_functions
 from services.dashboard_results import face_order
-import geopandas as gpd, numpy as np, pandas as pd, xarray as xr
+import geopandas as gpd, numpy as np, pandas as pd, xarray as xr, dask.array as da
 from shapely.geometry import mapping
 
 router = APIRouter()
@@ -302,7 +302,7 @@ def _local_timestamps(project_cache: dict, data_ds, time_column: str, time_zone)
     cache = project_cache.setdefault("timestamps_cache", {})
     k = (id(data_ds), time_column, time_zone)
     if k not in cache:
-        cache[k] = [functions.utc_to_local(pd.to_datetime(t, utc=True), time_zone) for t in data_ds[time_column].data]
+        cache[k] = functions.utc_to_local(pd.DatetimeIndex(pd.to_datetime(data_ds[time_column].values, utc=True)), time_zone)
     return cache[k]
 
 @router.post("/load_general_dynamic")
@@ -385,7 +385,7 @@ async def load_vector_dynamic(request: Request, user=Depends(functions.basic_aut
         if raw_cache: vector_cache = msgpack.unpackb(raw_cache, raw=False)
         else: vector_cache = {"layers": {}}
         if not value_type in vector_cache['layers']:
-            layer_dict = functions.vectorComputer(data_ds, value_type, row_idx, time_zone, -1)
+            layer_dict = await run_in_threadpool(functions.vectorComputer, data_ds, value_type, row_idx, time_zone, -1)
             lock = redis.lock(f"{project_name}:vector:{value_type}", timeout=10)
             async with lock:
                 vector_cache['layers'][value_type] = layer_dict
@@ -395,17 +395,17 @@ async def load_vector_dynamic(request: Request, user=Depends(functions.basic_aut
             await redis.delete(vector_cache_key)
             # Get global vmin and vmax
             data = layer_dict
-            if value_type == 'Average':
-                vmin = fnm(np.nanmin(data_ds['mesh2d_ucmaga'])).tolist()
-                vmax = fnm(np.nanmax(data_ds['mesh2d_ucmaga'])).tolist()
-            else:
-                vmin = fnm(np.nanmin(data_ds['mesh2d_ucmag'])).tolist()
-                vmax = fnm(np.nanmax(data_ds['mesh2d_ucmag'])).tolist()
-            data['timestamps'] = [
-                functions.utc_to_local(pd.to_datetime(t, utc=True), time_zone) for t in data_ds['time'].data
-            ]
-            data['min_max'] = [vmin, vmax]
-        else: data = functions.vectorComputer(data_ds, value_type, row_idx, time_zone, int(query))
+            def _range_and_times():                       # whole-variable min/max (once per dataset) + time axis
+                mm_cache = project_cache.setdefault("vector_min_max", {})
+                mm_key = (id(data_ds), value_type)
+                if mm_key not in mm_cache:
+                    mag = data_ds['mesh2d_ucmaga'] if value_type == 'Average' else data_ds['mesh2d_ucmag']
+                    lo, hi = dask.compute(mag.min(skipna=True), mag.max(skipna=True))      # ONE pass over the data
+                    mm_cache[mm_key] = [fnm(np.float64(lo)).tolist(), fnm(np.float64(hi)).tolist()]
+                times = functions.utc_to_local(pd.DatetimeIndex(pd.to_datetime(data_ds['time'].values, utc=True)), time_zone)
+                return mm_cache[mm_key], times
+            data['min_max'], data['timestamps'] = await run_in_threadpool(_range_and_times)
+        else: data = await run_in_threadpool(functions.vectorComputer, data_ds, value_type, row_idx, time_zone, int(query))
         return JSONResponse({'content': data, 'status': 'ok'})
     except Exception as e: functions.error('/load_vector_dynamic', e)
 
@@ -521,6 +521,16 @@ async def delete_gis(request: Request, user=Depends(functions.basic_auth)):
         return JSONResponse({"status": 'ok'})
     except Exception as e: functions.error('/delete_gis', e)
 
+def _all_nan_cells(project_cache: dict, data_ds, name: str, col_idx: int) -> np.ndarray:
+    """Cells that are NaN at every time step and layer – computed once per dataset / variable, streamed with dask."""
+    cache = project_cache.setdefault("all_nan_cells", {})
+    k = (id(data_ds), name)
+    if k not in cache:
+        v = data_ds[name].data
+        m = da.isnan(v).all(axis=(0, col_idx)) if hasattr(v, "dask") else np.isnan(np.asarray(v)).all(axis=(0, col_idx))
+        cache[k] = np.asarray(m.compute() if hasattr(m, "compute") else m)
+    return cache[k]
+
 # Working with thermocline plots
 @router.post("/select_thermocline")
 async def select_thermocline(request: Request, user=Depends(functions.basic_auth)):
@@ -540,19 +550,15 @@ async def select_thermocline(request: Request, user=Depends(functions.basic_auth
             name, data = constants.VARIABLES_NAME.get(query, query), []
             # Initiate data for the first load
             if typ == 'thermocline_grid':
-                temp_grid, arr = project_cache.get("grid"), await asyncio.to_thread(lambda: data_ds[name].values)
-                # Remove polygons having all NaN in all layers
-                mask_all_nan = np.isnan(arr).all(axis=(0, col_idx))               
-                removed_indices = np.where(mask_all_nan)[0]
-                grid = temp_grid.drop(index=removed_indices).reset_index()
-                data = json.loads(grid.to_json())
+                temp_grid = project_cache.get("grid")
+                def _grid():                              # all-NaN mask (cached, streamed) + GeoJSON: worker thread
+                    mask_all_nan = _all_nan_cells(project_cache, data_ds, name, col_idx)
+                    grid = temp_grid.drop(index=np.where(mask_all_nan)[0]).reset_index()
+                    return json.loads(grid.to_json())
+                data = await run_in_threadpool(_grid)
                 await redis.delete(thermo_cache_key)
             elif typ == 'thermocline_init':
                 time_column = 'time' if is_hyd else 'nTimesDlwq'
-                time_stamps = [
-                    functions.utc_to_local(pd.to_datetime(t, utc=True), time_zone) 
-                    for t in data_ds[time_column].values
-                ]
                 # Load layer reverse from Redis
                 layer_key = "layer_reverse_hyd" if is_hyd else "layer_reverse_waq"
                 layer_reverse_raw = await redis.hget(functions.cache_key(project_name), layer_key)
@@ -560,13 +566,16 @@ async def select_thermocline(request: Request, user=Depends(functions.basic_auth
                 layers_values = [float(v.split(' ')[1]) for k, v in layer_reverse.items() if int(k) >= 0]
                 max_values = int(abs(np.min(layers_values)))
                 new_depth = [x + max_values for x in layers_values]
-                arr, idx = await asyncio.to_thread(lambda: data_ds[name].values), int(idx)
-                # Remove polygons having Nan in all layers
-                mask_all_nan = np.isnan(arr).all(axis=(0, col_idx))
-                arr_filtered = arr[:, ~mask_all_nan, :] if is_hyd else arr[:, :, ~mask_all_nan]
-                data_selected = arr_filtered[:, idx, :] if is_hyd else arr_filtered[:, :, idx]
-                # Save filtered 3D → cache
-                await redis.set(thermo_cache_key, json.dumps(data_selected.tolist()))
+                idx = int(idx)
+                def _column():                            # ONE cell column (time x layers), not the whole variable
+                    mask_all_nan = _all_nan_cells(project_cache, data_ds, name, col_idx)
+                    cell = int(np.flatnonzero(~mask_all_nan)[idx])          # idx counts the cells kept in the grid
+                    var = data_ds[name]
+                    sel = np.asarray((var[:, cell, :] if is_hyd else var[:, :, cell]).values)
+                    times = functions.utc_to_local(pd.DatetimeIndex(pd.to_datetime(data_ds[time_column].values, utc=True)), time_zone)
+                    return sel, json.dumps(sel.tolist()), times
+                data_selected, cache_json, time_stamps = await run_in_threadpool(_column)
+                await redis.set(thermo_cache_key, cache_json)
                 values = [None if np.isnan(x) else functions.numberFormatter(x).tolist() for x in data_selected[0,:]]
                 # Get the first frame for the first timestamp
                 data = { "timestamps": time_stamps, "depths": new_depth, "values": values }

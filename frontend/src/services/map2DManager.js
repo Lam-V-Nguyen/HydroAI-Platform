@@ -77,8 +77,7 @@ L.CanvasLayer = L.Layer.extend({
         this._map = map;
         this._canvas = L.DomUtil.create('canvas', 'leaflet-layer');
         const size = map.getSize();
-        this._canvas.width = size.x;
-        this._canvas.height = size.y;
+        this._canvas.width = size.x; this._canvas.height = size.y;
         const pane = map.getPane(this.options.pane || 'overlayPane');
         pane.appendChild(this._canvas);
         this._ctx = this._canvas.getContext('2d');
@@ -92,8 +91,7 @@ L.CanvasLayer = L.Layer.extend({
     },
     _reset: function () {
         const size = this._map.getSize();
-        this._canvas.width = size.x;
-        this._canvas.height = size.y;
+        this._canvas.width = size.x; this._canvas.height = size.y;
         const topLeft = this._map.containerPointToLayerPoint([0, 0]);
         L.DomUtil.setPosition(this._canvas, topLeft);
         this._redraw();

@@ -63,8 +63,7 @@ def _disk_status(project_name: str, key: str):
     return None
 
 @router.post("/calibration_project")
-async def calibration_project(request: Request, user=Depends(functions.basic_auth)):
-    body = await request.json()
+def calibration_project(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
         name, time_zone = body.get('projectName'), body.get('timeZone')
         project_name, _ = functions.project_definer(name, user)
@@ -100,8 +99,7 @@ async def load_log_calibration(request: Request, user=Depends(functions.basic_au
     except Exception as e: functions.error("/load_log_calibration", e)
 
 @router.post("/get_mdu_keys")
-async def get_mdu_keys(request: Request, user=Depends(functions.basic_auth)):
-    body = await request.json()
+def get_mdu_keys(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         input_dir = os.path.join(PROJECT_ROOT, project_name, "input")
@@ -136,9 +134,8 @@ def obs_calibration_upload(file: UploadFile = File(...), projectName: str = Form
     except Exception as e: functions.error("/obs_calibration_upload", e)
 
 @router.post("/initial_check_calibration")
-async def initial_check_calibration(request: Request, user=Depends(functions.basic_auth)):
+def initial_check_calibration(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
-        body = await request.json()
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         project_dir, time_zone = os.path.join(PROJECT_ROOT, project_name), body.get('timeZone')
         measured, removed, qc = calibration_functions.observations(body.get('obsData'), time_zone)
@@ -150,9 +147,8 @@ async def initial_check_calibration(request: Request, user=Depends(functions.bas
     except Exception as e: functions.error("/initial_check_calibration", e)
 
 @router.post("/save_overrides_calibration")
-async def save_overrides_calibration(request: Request, user=Depends(functions.basic_auth)):
+def save_overrides_calibration(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
-        body = await request.json()
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         project_dir, time_zone = os.path.join(PROJECT_ROOT, project_name), body.get('timeZone')
         res = calibration_functions.save_overrides(project_dir, body.get('rows') or [], time_zone)
@@ -172,7 +168,6 @@ async def check_sim_status_calibration(request: Request, user=Depends(functions.
     status, progress = info.get("status"), info.get("progress", 0.0)
     if status == "stopped":
         return JSONResponse({"status": "stopped", "progress": progress, "message": info.get("message", "Simulation stopped.")})
-    current, total = info.get("current", 0), info.get("total", 0)
     if status == "finished":
         return JSONResponse({"status": "finished", "progress": 100.0,
             "message": info.get("message", "Simulation completed.")
@@ -181,6 +176,7 @@ async def check_sim_status_calibration(request: Request, user=Depends(functions.
         return JSONResponse({"status": status, "progress": progress,
             "message": info.get("message", "Simulation failed.")
         })
+    current, total = info.get("current", 0), info.get("total", 0)
     running_ids = info.get("running") or []
     if key == 'baseline': complete = f'Baseline simulation: {progress}% completed.'
     else:
@@ -189,9 +185,8 @@ async def check_sim_status_calibration(request: Request, user=Depends(functions.
     return JSONResponse({"status": status, "progress": progress, "message": _progress_message(key, info)})
 
 @router.post("/stop_sim_calibration")
-async def stop_sim_calibration(request: Request, user=Depends(functions.basic_auth)):
+def stop_sim_calibration(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
-        body = await request.json()
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         key = body.get('key'); process_key = f"{project_name}:{key}"
         info = processes.get(process_key)
@@ -203,9 +198,8 @@ async def stop_sim_calibration(request: Request, user=Depends(functions.basic_au
     except Exception as e: functions.error("/stop_sim_calibration", e)
 
 @router.post("/scenario_status_calibration")
-async def scenario_status_calibration(request: Request, user=Depends(functions.basic_auth)):
+def scenario_status_calibration(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
-        body = await request.json()
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         scenario_dir = os.path.join(PROJECT_ROOT, project_name, "calibration", "scenarios")
         content = calibration_functions.scenario_run_status(scenario_dir)
@@ -215,24 +209,23 @@ async def scenario_status_calibration(request: Request, user=Depends(functions.b
     except Exception as e: functions.error("/scenario_status_calibration", e)
 
 @router.post("/calibration_data_status")
-async def calibration_data_status(request: Request, user=Depends(functions.basic_auth)):
+def calibration_data_status(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
-        body = await request.json()
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         content = calibration_functions.calibration_data_status(os.path.join(PROJECT_ROOT, project_name))
         return JSONResponse({"status": "ok", "content": content})
     except Exception as e: functions.error("/calibration_data_status", e)
 
 @router.post("/create_baseline_calibration")
-async def create_baseline_calibration(request: Request, user=Depends(functions.basic_auth)):
+def create_baseline_calibration(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
-        body = await request.json()
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         running = _running_simulation(project_name)
         if running:   # create_baseline deletes calibration/baseline – never while a run uses it
             return JSONResponse({"status": "error", "message":
                 f"The {running} simulation of '{project_name}' is still running. Please wait until it finishes."})
-        case_dir = calibration_functions.create_baseline(os.path.join(PROJECT_ROOT, project_name))
+        with functions.path_lock(os.path.join(PROJECT_ROOT, project_name, "calibration")):
+            case_dir = calibration_functions.create_baseline(os.path.join(PROJECT_ROOT, project_name))
         return JSONResponse({
             "status": "ok", "message": f"Baseline case created: .../{os.path.relpath(case_dir, PROJECT_ROOT)}"
         })
@@ -317,36 +310,6 @@ async def start_sim_calibration(request: Request, user=Depends(functions.basic_a
             f"Simulation {project_name} started: {len(list_sorted)} scenarios, {parallel} at a time, {threads} threads each."})
     except Exception as e: functions.error("/start_sim_calibration", e)
 
-def _read_log_tail(log_path: str, max_bytes: int) -> str:
-    """The last `max_bytes` of a log file (starting at a whole line)."""
-    size = os.path.getsize(log_path)
-    with open(log_path, "rb") as f:
-        f.seek(max(0, size - max_bytes)); data = f.read()
-    if size > max_bytes:
-        if b"\n" in data: data = data[data.index(b"\n") + 1:]
-        data = f"… first {(size - len(data)) / 1e6:.1f} MB of the log not shown …\n".encode() + data
-    return data.decode("utf-8", errors="replace")
-
-def _log_delta(log_path: str, offset: int) -> dict:
-    """New log text since `offset`, at most LOG_TAIL_MAX_BYTES (older text is skipped, not sent)."""
-    if not os.path.exists(log_path): return {"lines": [], "offset": 0}
-    size = os.path.getsize(log_path)
-    skip_partial = offset < 0                  # offset = -N: only the last N bytes (attach to a long running log)
-    if offset < 0: offset = max(0, size + offset)
-    if offset > size: offset = 0
-    skipped = 0
-    if size - offset > constants.LOG_TAIL_MAX_BYTES:                       # far behind: jump to the end
-        skipped = size - constants.LOG_TAIL_MAX_BYTES - offset
-        offset, skip_partial = size - constants.LOG_TAIL_MAX_BYTES, True
-    with open(log_path, "rb") as f:
-        f.seek(offset)
-        data = f.read(constants.LOG_TAIL_MAX_BYTES)
-        new_offset = f.tell()
-    if skip_partial and offset > 0 and b"\n" in data: data = data[data.index(b"\n") + 1:]   # drop the cut line
-    lines = data.decode("utf-8", errors="replace").splitlines()
-    if skipped: lines.insert(0, f"… {skipped / 1e6:.1f} MB of log skipped …")
-    return {"lines": lines, "offset": new_offset}
-
 @router.get("/calibration_log_tail/{project_name}")
 async def calibration_log_tail(project_name: str, offset: int = Query(0),
     log_file: str = Query(""), user=Depends(functions.basic_auth)):
@@ -367,8 +330,7 @@ async def calibration_log_full(project_name: str, log_file: str = Query(""), use
     return {"content": content, "offset": offset}
 
 @router.post("/check_calibration")
-async def check_calibration(request: Request, user=Depends(functions.basic_auth)):
-    body = await request.json()
+def check_calibration(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     project_name, _ = functions.project_definer(body.get('projectName'), user)
     key = f"{project_name}:{body.get('key')}"
     info = sim_state.lookup(processes, "calibration", key)
@@ -411,9 +373,8 @@ async def start_calibration_iteration(request: Request, user=Depends(functions.b
     except Exception as e: functions.error("/start_calibration_iteration", e)
 
 @router.post("/evaluate_baseline_calibration")
-async def evaluate_baseline_calibration(request: Request, user=Depends(functions.basic_auth)):
+def evaluate_baseline_calibration(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
-        body = await request.json()
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         time_col, time_zone, station = 'Time', body.get('timeZone'), body.get('station')
         depths = [x.strip() for x in str(body.get('depthSelection') or '').split(",") if x.strip()]
@@ -444,9 +405,8 @@ async def evaluate_baseline_calibration(request: Request, user=Depends(functions
     except Exception as e: functions.error("/evaluate_baseline_calibration", e)
 
 @router.post("/get_stations_calibration")
-async def get_stations_calibration(request: Request, user=Depends(functions.basic_auth)):
+def get_stations_calibration(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
-        body = await request.json()
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         calibration_dir = os.path.join(PROJECT_ROOT, project_name, "calibration")
         scenario_dir = os.path.join(calibration_dir, 'scenarios')
@@ -465,7 +425,7 @@ async def get_stations_calibration(request: Request, user=Depends(functions.basi
     except Exception as e: functions.error("/get_stations_calibration", e)
 
 @router.post("/summarize_calibration")
-def summarize_calibration(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
+def summarize_calibration(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         calibration_dir = os.path.join(PROJECT_ROOT, project_name, "calibration")
@@ -539,12 +499,12 @@ def summarize_calibration(request: Request, body: dict = Depends(functions.json_
         bias_txt = "\n   - ".join(f"{d} (m): {b:+.2f}" for d, b in bias.items() if np.isfinite(b))
         return JSONResponse({'status': 'ok', 'message': f'Calibration summary completed ({len(summary_df)} scenarios). '
             f'\nMean bias (sim - obs, °C):\n\n   - {bias_txt}\n\n{qc}',
-            'qc': {'message': qc, 'file': 'obs_qc_removed.csv', 'removed': qc_rows}
-        })
+            'qc': {'message': qc, 'file': 'obs_qc_removed.csv', 'removed': qc_rows}}
+        )
     except Exception as e: functions.error("/summarize_calibration", e)
 
 @router.post("/correlation_calibration")
-def correlation_calibration(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
+def correlation_calibration(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         calibration_dir = os.path.join(PROJECT_ROOT, project_name, "calibration")
@@ -557,8 +517,7 @@ def correlation_calibration(request: Request, body: dict = Depends(functions.jso
     except Exception as e: functions.error("/correlation_calibration", e)
 
 @router.post("/check_optimization_status_calibration")
-async def check_optimization_status_calibration(request: Request, user=Depends(functions.basic_auth)):
-    body = await request.json()
+def check_optimization_status_calibration(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     project_name, _ = functions.project_definer(body.get('projectName'), user)
     process_key = f"{project_name}:{body.get('key')}"
     info = sim_state.lookup(processes, "calibration", process_key)
@@ -654,7 +613,7 @@ async def start_optimization_optuna(request: Request, user=Depends(functions.bas
     except Exception as e: functions.error("/start_optimization_optuna", e)
 
 @router.post("/plot_optuna")
-def plot_optuna(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
+def plot_optuna(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         calibration_dir = os.path.join(PROJECT_ROOT, project_name, "calibration")
@@ -675,6 +634,27 @@ def plot_optuna(request: Request, body: dict = Depends(functions.json_body), use
         })
     except Exception as e: functions.error("/plot_optuna", e)
 
+def _save_scenario(project_old: str, project_new: str, body: dict):
+    """Copy the inputs and write the calibrated MDU (worker thread: copying the input folder is slow)."""
+    old_dir = os.path.join(PROJECT_ROOT, project_old, 'input')
+    new_dir = os.path.join(PROJECT_ROOT, project_new, 'input')
+    if not os.path.exists(new_dir): os.makedirs(new_dir, exist_ok=True)
+    params = { i['abbreviation']: i['value'] for i in body.get('params')}
+    calibration_functions.copy_model_inputs(old_dir, new_dir)
+    old_mdu = calibration_functions.find_mdu(old_dir)
+    base_lines = calibration_functions.read_mdu(old_mdu)
+    overrides = calibration_functions.load_overrides(os.path.join(PROJECT_ROOT, project_old, "calibration"))
+    mdu_base = calibration_functions.apply_overrides(base_lines, overrides)
+    ov_lines = list(mdu_base)          # Key_factor / Key[i] act on the overridden values (as in the scenarios)
+    for name, val in params.items():
+        mdu_base = calibration_functions.apply_param(mdu_base, ov_lines, name, float(val))
+    for name, val in {"OutputDir": "DFM_OUTPUT", "WAQOutputDir": "DFM_DELWAQ"}.items():
+        if calibration_functions.has_mdu_key(mdu_base, name):
+            mdu_base = calibration_functions.modify_mdu_key(mdu_base, name, val)
+    with open(os.path.join(new_dir, os.path.basename(old_mdu)), 'w', encoding='utf-8') as f:
+        f.writelines(mdu_base)
+    return JSONResponse({"status": "ok", "message": f"Created scenario '{project_new}' successfully."})
+
 @router.post("/save_scenario_calibration")
 async def save_scenario_calibration(request: Request, user=Depends(functions.basic_auth)):
     try:
@@ -685,24 +665,7 @@ async def save_scenario_calibration(request: Request, user=Depends(functions.bas
         redis, key = request.app.state.redis, f"{project_old}:{project_new}"
         lock = redis.lock(key, timeout=1000, blocking_timeout=10)
         async with lock:
-            old_dir = os.path.join(PROJECT_ROOT, project_old, 'input')
-            new_dir = os.path.join(PROJECT_ROOT, project_new, 'input')
-            if not os.path.exists(new_dir): os.makedirs(new_dir, exist_ok=True)
-            params = { i['abbreviation']: i['value'] for i in body.get('params')}
-            calibration_functions.copy_model_inputs(old_dir, new_dir)
-            old_mdu = calibration_functions.find_mdu(old_dir)
-            base_lines = calibration_functions.read_mdu(old_mdu)
-            overrides = calibration_functions.load_overrides(os.path.join(PROJECT_ROOT, project_old, "calibration"))
-            mdu_base = calibration_functions.apply_overrides(base_lines, overrides)
-            ov_lines = list(mdu_base)          # Key_factor / Key[i] act on the overridden values (as in the scenarios)
-            for name, val in params.items():
-                mdu_base = calibration_functions.apply_param(mdu_base, ov_lines, name, float(val))
-            for name, val in {"OutputDir": "DFM_OUTPUT", "WAQOutputDir": "DFM_DELWAQ"}.items():
-                if calibration_functions.has_mdu_key(mdu_base, name):
-                    mdu_base = calibration_functions.modify_mdu_key(mdu_base, name, val)
-            with open(os.path.join(new_dir, os.path.basename(old_mdu)), 'w', encoding='utf-8') as f:
-                f.writelines(mdu_base)
-            return JSONResponse({"status": "ok", "message": f"Created scenario '{project_new}' successfully."})
+            return await run_in_threadpool(_save_scenario, project_old, project_new, body)
     except Exception as e: functions.error("/save_scenario_calibration", e)
 
 @router.post("/obs_comparison_upload")
@@ -727,10 +690,54 @@ async def get_stations_comparison(request: Request, user=Depends(functions.basic
             return JSONResponse({"status": "error", "message": f"No simulation found at: .../{path}\nConsider rerun the simulation."})
         lock = redis.lock(key, timeout=1000, blocking_timeout=10)
         async with lock:
-            content = calibration_functions.get_station_from_his_file(his_path)
+            content = await run_in_threadpool(calibration_functions.get_station_from_his_file, his_path)
             if len(content) == 0: return JSONResponse({"status": "error", "message": "No station data found in the simulation."})
             return JSONResponse({"status": "ok", "content": content})
     except Exception as e: functions.error("/get_stations_comparison", e)
+
+def _comparison(body: dict, project_name: str, initial_project, initial_name: str, time_col: str,
+    time_zone, station, obs_data):
+    """Observations vs calibrated (and initial) scenario – reads the his files: runs in a worker thread."""
+    # Define period (the period of the calibrated scenario, as opened in the form)
+    start_sim, end_sim = body.get('simStart'), body.get('simEnd')
+    start_obs, end_obs = body.get('obsStart'), body.get('obsEnd')
+    depths_selected = [x.strip() for x in body.get('depthSelection').split(",") if x.strip()]
+    measured_df, removed, qc = calibration_functions.observations(obs_data, time_zone)
+    sim_start, sim_end = functions.local_to_utc(start_sim, time_zone), functions.local_to_utc(end_sim, time_zone)
+    obs_start, obs_end = functions.local_to_utc(start_obs, time_zone), functions.local_to_utc(end_obs, time_zone)
+    t_start, t_end = max(sim_start, obs_start), min(sim_end, obs_end)
+    if t_start > t_end:
+        return JSONResponse({"status": "error", "message": "Simulation and observation periods do not overlap."})
+    measured_df = measured_df[(measured_df[time_col] >= t_start) & (measured_df[time_col] <= t_end)]
+    obs_df = calibration_functions.split_temp_from_depth(measured_df, depths_selected, time_col)
+    if len(obs_df) == 0:
+        return JSONResponse({"status": "error", "message": f"No observation found between: {start_obs} and {end_obs}"})
+    obs_df = obs_df.reset_index(drop=True)
+    calibrated = calibration_functions.compare_run(calibration_functions.hyd_his(project_name), station, depths_selected,
+        obs_df, t_start, t_end, time_col, time_zone)
+    if calibrated is None:
+        return JSONResponse({"status": "error", "message":
+            f"No simulation of station '{station}' found in '{project_name}' between {start_sim} and {end_sim}."})
+    initial, note = None, None
+    if initial_project:
+        initial =  calibration_functions.compare_run(calibration_functions.hyd_his(initial_project), station, depths_selected,
+            obs_df, t_start, t_end, time_col, time_zone)
+        if initial is None:
+            note = f"Initial scenario '{initial_name}': no output for station '{station}' in the comparison period."
+        else: initial["project"] = initial_name
+    ranges = [r["min_max"] for r in (calibrated, initial) if r and r["min_max"][0] is not None]
+    min_max = [min(r[0] for r in ranges), max(r[1] for r in ranges)] if ranges else [0, 1]
+    obs_df[time_col] = functions.utc_to_local(obs_df[time_col], time_zone)
+    # Values removed by the QC in the comparison period: plotted (grey x), not used in the metrics
+    removed = removed[(removed[time_col] >= t_start) & (removed[time_col] <= t_end)].copy()
+    removed[time_col] = functions.utc_to_local(removed[time_col], time_zone)
+    content = {
+        'sim': calibrated["sim"], 'depth': depths_selected, 'obs': obs_df.replace({np.nan: None}).to_dict(orient="records"),
+        'metrics': calibrated["metrics"], 'station': station, "rmse": calibrated["rmse"], "merge": calibrated["merge"],
+        "min_max": min_max, "project": body.get('projectName'), "initial": initial, "note": note,
+        "removed": removed.replace({np.nan: None}).to_dict(orient="records"), "qc": qc
+    }
+    return JSONResponse({"status": "ok", "content": content})
 
 @router.post("/comparison_plot")
 async def comparison_plot(request: Request, user=Depends(functions.basic_auth)):
@@ -745,46 +752,9 @@ async def comparison_plot(request: Request, user=Depends(functions.basic_auth)):
         redis, process_key = request.app.state.redis, f"{project_name}:comparison"
         lock = redis.lock(process_key, timeout=1000, blocking_timeout=10)
         async with lock:
-            # Define period (the period of the calibrated scenario, as opened in the form)
-            start_sim, end_sim = body.get('simStart'), body.get('simEnd')
-            start_obs, end_obs = body.get('obsStart'), body.get('obsEnd')
-            depths_selected = [x.strip() for x in body.get('depthSelection').split(",") if x.strip()]
-            measured_df, removed, qc = calibration_functions.observations(obs_data, time_zone)
-            sim_start, sim_end = functions.local_to_utc(start_sim, time_zone), functions.local_to_utc(end_sim, time_zone)
-            obs_start, obs_end = functions.local_to_utc(start_obs, time_zone), functions.local_to_utc(end_obs, time_zone)
-            t_start, t_end = max(sim_start, obs_start), min(sim_end, obs_end)
-            if t_start > t_end:
-                return JSONResponse({"status": "error", "message": "Simulation and observation periods do not overlap."})
-            measured_df = measured_df[(measured_df[time_col] >= t_start) & (measured_df[time_col] <= t_end)]
-            obs_df = calibration_functions.split_temp_from_depth(measured_df, depths_selected, time_col)
-            if len(obs_df) == 0:
-                return JSONResponse({"status": "error", "message": f"No observation found between: {start_obs} and {end_obs}"})
-            obs_df = obs_df.reset_index(drop=True)
-            calibrated = calibration_functions.compare_run(calibration_functions.hyd_his(project_name), station, depths_selected,
-                obs_df, t_start, t_end, time_col, time_zone)
-            if calibrated is None:
-                return JSONResponse({"status": "error", "message":
-                    f"No simulation of station '{station}' found in '{project_name}' between {start_sim} and {end_sim}."})
-            initial, note = None, None
-            if initial_project:
-                initial =  calibration_functions.compare_run(calibration_functions.hyd_his(initial_project), station, depths_selected,
-                    obs_df, t_start, t_end, time_col, time_zone)
-                if initial is None:
-                    note = f"Initial scenario '{initial_name}': no output for station '{station}' in the comparison period."
-                else: initial["project"] = initial_name
-            ranges = [r["min_max"] for r in (calibrated, initial) if r and r["min_max"][0] is not None]
-            min_max = [min(r[0] for r in ranges), max(r[1] for r in ranges)] if ranges else [0, 1]
-            obs_df[time_col] = functions.utc_to_local(obs_df[time_col], time_zone)
-            # Values removed by the QC in the comparison period: plotted (grey x), not used in the metrics
-            removed = removed[(removed[time_col] >= t_start) & (removed[time_col] <= t_end)].copy()
-            removed[time_col] = functions.utc_to_local(removed[time_col], time_zone)
-            content = {
-                'sim': calibrated["sim"], 'depth': depths_selected, 'obs': obs_df.replace({np.nan: None}).to_dict(orient="records"),
-                'metrics': calibrated["metrics"], 'station': station, "rmse": calibrated["rmse"], "merge": calibrated["merge"],
-                "min_max": min_max, "project": body.get('projectName'), "initial": initial, "note": note,
-                "removed": removed.replace({np.nan: None}).to_dict(orient="records"), "qc": qc
-            }
-            return JSONResponse({"status": "ok", "content": content})
+            return await run_in_threadpool(_comparison, body, project_name, initial_project, 
+                initial_name, time_col, time_zone, station, obs_data
+            )
     except Exception as e: functions.error("/comparison_plot", e)
 
 @router.post("/finish_calibration")

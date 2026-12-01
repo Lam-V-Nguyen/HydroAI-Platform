@@ -17,6 +17,7 @@ All Datasets/meshes are cached by (path, mtime), so reopening is very fast.
 """
 from __future__ import annotations
 import json, math, os, threading, traceback
+from collections import OrderedDict
 from datetime import datetime
 import numpy as np, pandas as pd, xarray as xr
 from config import PROJECT_ROOT
@@ -28,6 +29,9 @@ _LOCK = threading.Lock()
 _MESH_CACHE: dict[str, tuple[float, dict]] = {}
 _RANGE_CACHE: dict[str, tuple[float, list]] = {}
 _ORDER_CACHE: dict[str, np.ndarray | None] = {}
+_DS_CACHE: "OrderedDict[str, tuple[float, xr.Dataset]]" = OrderedDict()
+_DS_LOCK = threading.Lock()
+_DS_MAX = int(os.getenv("DASHBOARD_DATASET_CACHE", "16"))
 
 # Helpers
 def _r(v, n=3):
@@ -44,12 +48,32 @@ def _mtime(path: str) -> float:
     try: return os.path.getmtime(path)
     except Exception: return 0.0
 
+def _store_mtime(path: str) -> float:
+    """mtime that changes when a run rewrites the store (zarr metadata file, else the path itself)."""
+    for meta in (".zmetadata", "zarr.json"):
+        p = os.path.join(path, meta)
+        if os.path.exists(p): return _mtime(p)
+    return _mtime(path)
+
 def _open(path: str | None) -> xr.Dataset | None:
-    """Open Zarr (or NetCDF) with cache and mtime"""
+    """Open Zarr (or NetCDF) - LRU cache keyed by path + mtime (re-opened after a new run)"""
     if not path or not os.path.exists(path): return None
+    m = _store_mtime(path)
+    with _DS_LOCK:
+        hit = _DS_CACHE.get(path)
+        if hit and hit[0] == m:
+            _DS_CACHE.move_to_end(path)
+            return hit[1]
     try: ds = xr.open_zarr(path) if path.endswith(".zarr") else xr.open_dataset(path)
     except Exception: return None
     if isinstance(ds, xr.DataArray): ds = ds.to_dataset(name=ds.name or "data")
+    with _DS_LOCK:
+        old = _DS_CACHE.pop(path, None)
+        _DS_CACHE[path] = (m, ds)
+        evicted = [_DS_CACHE.popitem(last=False)[1][1] for _ in range(max(0, len(_DS_CACHE) - _DS_MAX))]
+    for d in ([old[1]] if old else []) + evicted:
+        try: d.close()
+        except Exception: pass
     return ds
 
 def _decode(values) -> list[str]:

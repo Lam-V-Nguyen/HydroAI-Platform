@@ -635,7 +635,7 @@ def dem_downloader(directory:str, key:str, resolution:int, boundary:gpd.GeoDataF
                 except OSError: pass
         functions.log_error('/dem_downloader', e)
 
-def prepare_terrain(project_name:str, dem_path:str):
+def _prepare_terrain(project_name:str, dem_path:str):
     # Convert to COG
     dst_crs, base_path = "EPSG:3857", os.path.splitext(dem_path)[0]
     temp_path, cog_path = base_path + "_temp.tif", base_path + "_cog.tif"
@@ -671,11 +671,15 @@ def prepare_terrain(project_name:str, dem_path:str):
     if os.path.commonpath([project_root, cog_abs_path]) != project_root:
         return {"status": "error", "message": "COG file is outside the project directory"}
     relative_path = os.path.relpath(cog_abs_path, project_root).replace(os.sep, "/")
-    tile_url = f"/{project_name}/{relative_path}/{{z}}/{{x}}/{{y}}.png"
+    tile_url = f"/{project_name}/{relative_path}/{{z}}/{{x}}/{{y}}.png?v={int(os.path.getmtime(cog_abs_path))}"
     content = {"tile_url": tile_url, "bounds": bounds, 'min_max': [min, max]}
     return {'status': 'ok', 'content': content}
 
-def stream_detector(project_name:str, folder:str, dem_name:str, threshold:int):
+def prepare_terrain(project_name: str, dem_path: str):
+    """One preparation at a time per DEM file (worker threads would overwrite each other's temp / COG files)."""
+    with functions.path_lock(dem_path): return _prepare_terrain(project_name, dem_path)
+
+def _stream_detector(project_name:str, folder:str, dem_name:str, threshold:int):
     try:
         directory = os.path.normpath(os.path.join(PROJECT_ROOT, project_name, folder))
         dem_path = os.path.normpath(os.path.join(directory, f"{dem_name}.tif"))
@@ -710,10 +714,16 @@ def stream_detector(project_name:str, folder:str, dem_name:str, threshold:int):
         with rasterio.open(dem_path) as src:
             west, south, east, north = transform_bounds(src.crs, "EPSG:4326", *src.bounds)
         bounds = [[south, west], [north, east]]
-        tile_url = f"/{project_name}/{folder}/{strord_name}/{{z}}/{{x}}/{{y}}.png"
+        strord_path = os.path.normpath(os.path.join(directory, strord_name))
+        tile_url = f"/{project_name}/{folder}/{strord_name}/{{z}}/{{x}}/{{y}}.png?v={int(os.path.getmtime(strord_path))}"
         contents = {"tile_url": tile_url, "bounds": bounds, 'min_max': [0, 1]}
         return {'status': 'ok', 'content': contents}
     except Exception as e: functions.error('/stream_detector', e)
+
+def stream_detector(project_name: str, folder: str, dem_name: str, threshold: int):
+    """One stream extraction at a time per DEM file (writes *_filled / *_strord / *_flowdir.tif)."""
+    dem_path = os.path.normpath(os.path.join(PROJECT_ROOT, project_name, folder, f"{dem_name}.tif"))
+    with functions.path_lock(dem_path): return _stream_detector(project_name, folder, dem_name, threshold)
 
 def catchment_detector(directory:str, dem_name:str, lat:float, lon:float):
     flw_path = os.path.normpath(os.path.join(directory, f"{dem_name}_flowdir.tif"))

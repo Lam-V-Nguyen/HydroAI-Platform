@@ -1,7 +1,7 @@
-import os, pickle, warnings, optuna, json, netCDF4
+import os, pickle, warnings, optuna, json, netCDF4, threading
 from pyproj import Transformer
 from scipy.spatial import KDTree
-from config import SOURCE_BACKEND
+from config import SOURCE_BACKEND, DATA_DIR
 import geopandas as gpd, numpy as np
 import xarray as xr, dask.array as da
 from shapely.geometry import Polygon, MultiPolygon
@@ -11,44 +11,42 @@ from services import functions, constants
 from pyproj import CRS
 from functools import partial
 import multiprocessing as mp, queue, time
-
 warnings.filterwarnings("ignore")
 optuna.logging.set_verbosity(optuna.logging.ERROR)
+
+# One shared, read-only copy of the national lake / depth database for the whole server
+_LAKE_CACHE: dict = {}
+_LAKE_LOCK = threading.Lock()
 
 class GridError(ValueError):
     """Grid error"""
 
+def shared_lake_db():
+    with _LAKE_LOCK:
+        if "lake_db" not in _LAKE_CACHE:
+            cache_dir = os.path.join(DATA_DIR, "lakes_cache")
+            os.makedirs(cache_dir, exist_ok=True)
+            lake_pkl, depth_pkl = os.path.join(cache_dir, "lakes.pkl"), os.path.join(cache_dir, "depth.pkl")
+            if not os.path.exists(lake_pkl): initLakes(lake_path=lake_pkl)
+            if not os.path.exists(depth_pkl): initLakes(depth_path=depth_pkl)
+            with open(lake_pkl, "rb") as f: _LAKE_CACHE["lake_db"] = pickle.load(f)
+            with open(depth_pkl, "rb") as f: _LAKE_CACHE["depth_db"] = pickle.load(f)
+        return _LAKE_CACHE["lake_db"], _LAKE_CACHE["depth_db"]
 
 def lake_generation(folder, project_cache):
-    lake_pkl_path = os.path.normpath(os.path.join(folder, 'lakes.pkl'))
-    depth_pkl_path = os.path.normpath(os.path.join(folder, 'depth.pkl'))
     lake_json_path = os.path.normpath(os.path.join(folder, 'lakes.json'))
     lake_name_path = os.path.normpath(os.path.join(folder, 'lakes_name.json'))
-    if not os.path.exists(lake_pkl_path): 
-        print(f"Lake data is not available. Creating a new one at: {lake_pkl_path}")
-        initLakes(lake_path=lake_pkl_path)
-    if not os.path.exists(depth_pkl_path):
-        print(f"Depth data is not available. Creating a new one at: {depth_pkl_path}")
-        initLakes(depth_path=depth_pkl_path)
-    if 'lake_db' not in project_cache:
-        with open(lake_pkl_path, 'rb') as f: lake_db = pickle.load(f)
-        project_cache['lake_db'] = lake_db
-    else: lake_db = project_cache['lake_db']
-    if 'depth_db' not in project_cache:
-        with open(depth_pkl_path, 'rb') as f: depth_db = pickle.load(f)
-        project_cache['depth_db'] = depth_db
-    else: depth_db = project_cache['depth_db']
-    if not os.path.exists(lake_json_path):
-        encoding = functions.encoding_detect(lake_json_path)
-        result = lake_db.groupby("region")["name"].apply(list).to_dict()
-        # Save the processed lake data
-        with open(lake_json_path, 'w', encoding=encoding) as f:
-            json.dump(result, f)
-    if not os.path.exists(lake_name_path):
-        encoding = functions.encoding_detect(lake_name_path)
-        data = np.unique(lake_db['name'].values).tolist()
-        with open(lake_name_path, 'w', encoding=encoding) as f:
-            json.dump(data, f)
+    lake_db, depth_db = shared_lake_db()
+    project_cache['lake_db'], project_cache['depth_db'] = lake_db, depth_db      # references, not copies
+    with functions.path_lock(folder):                     # concurrent first calls must not write the same file
+        if not os.path.exists(lake_json_path):
+            result = lake_db.groupby("region")["name"].apply(list).to_dict()
+            with open(lake_json_path, 'w', encoding='utf-8') as f:
+                json.dump(result, f)
+        if not os.path.exists(lake_name_path):
+            data = np.unique(lake_db['name'].values).tolist()
+            with open(lake_name_path, 'w', encoding='utf-8') as f:
+                json.dump(data, f)
 
 def initLakes(lake_path=None, depth_path=None):
     # Load lake database

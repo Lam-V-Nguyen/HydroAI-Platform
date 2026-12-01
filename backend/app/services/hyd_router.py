@@ -10,9 +10,8 @@ router = APIRouter()
 
 # Get parameters for an existing scenario
 @router.post("/get_scenario")
-async def get_scenario(request: Request, user=Depends(functions.basic_auth)):
+def get_scenario(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
-        body = await request.json()
         name, time_zone = body.get('projectName'), body.get('timeZone')
         project_name, _ = functions.project_definer(name, user)
         project_dir = os.path.normpath(os.path.join(PROJECT_ROOT, project_name))
@@ -270,8 +269,7 @@ async def get_scenario(request: Request, user=Depends(functions.basic_auth)):
 
 # Get list of source from .ext file
 @router.post("/init_source")
-async def init_source(request: Request, user=Depends(functions.basic_auth)):
-    body = await request.json()
+def init_source(user=Depends(functions.basic_auth), body: dict = Depends(functions.json_body)):
     project_name, _ = functions.project_definer(body.get('projectName'), user)
     path, key = os.path.normpath(os.path.join(PROJECT_ROOT, project_name, "input", "FlowFM.ext")), body.get('key')
     if os.path.exists(path):
@@ -326,9 +324,8 @@ def _pli_point(pli_path: str) -> list | None:
 
 # Update boundary conditions
 @router.post("/update_boundary")
-async def update_boundary(request: Request, user=Depends(functions.basic_auth)):
+def update_boundary(user=Depends(functions.basic_auth), body: dict = Depends(functions.json_body)):
     try:
-        body = await request.json()
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         subBoundaryName, time_zone = body.get('subBoundaryName'), body.get('timeZone')
         boundary_name, data_boundary = body.get('boundaryName'), body.get('boundaryData')
@@ -409,9 +406,8 @@ async def update_boundary(request: Request, user=Depends(functions.basic_auth)):
 
 # Get boundary properties
 @router.post("/get_boundary_params")
-async def get_boundary_params(request: Request, user=Depends(functions.basic_auth)):
+def get_boundary_params(user=Depends(functions.basic_auth), body: dict = Depends(functions.json_body)):
     try:
-        body = await request.json()
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         boundary_name, boundary_type = body.get('boundaryName'), body.get('boundaryType')
         time_zone, ref_date = body.get('timeZone'), 0
@@ -447,25 +443,21 @@ async def get_boundary_params(request: Request, user=Depends(functions.basic_aut
 
 # Check boundary conditions
 @router.post("/check_condition")
-async def check_condition(request: Request, user=Depends(functions.basic_auth)):
-    body = await request.json()
+def check_condition(user=Depends(functions.basic_auth), body: dict = Depends(functions.json_body)):
     project_name, _ = functions.project_definer(body.get('projectName'), user)
-    force_name = body.get('forceName')
     path = os.path.normpath(os.path.join(PROJECT_ROOT, project_name, "input"))
-    status, ext_path = 'error', os.path.normpath(os.path.join(path, force_name))
+    status, ext_path = 'error', os.path.normpath(os.path.join(path, body.get('forceName')))
     if os.path.exists(ext_path): status = 'ok'
     return JSONResponse({"status": status})
    
 # View boundary conditions
 @router.post("/view_boundary")
-async def view_boundary(request: Request, user=Depends(functions.basic_auth)):
+def view_boundary(user=Depends(functions.basic_auth), body: dict = Depends(functions.json_body)):
     try:
-        body = await request.json()
         project_name, _ = functions.project_definer(body.get('projectName'), user)
-        boundary_type = body.get('boundaryType')        
         path = os.path.normpath(os.path.join(PROJECT_ROOT, project_name, "input"))
         # Read file
-        path = os.path.normpath(os.path.join(path, f"{boundary_type}.bc"))
+        path = os.path.normpath(os.path.join(path, f"{body.get('boundaryType')}.bc"))
         with open(path, 'r', encoding=functions.encoding_detect(path)) as f:
             data = ''.join(f.readlines())
         return JSONResponse({"status": 'ok', "content": data})
@@ -475,17 +467,16 @@ async def view_boundary(request: Request, user=Depends(functions.basic_auth)):
 
 # Delete boundary conditions
 @router.post("/delete_boundary")
-async def delete_boundary(request: Request, user=Depends(functions.basic_auth)):
+def delete_boundary(user=Depends(functions.basic_auth), body: dict = Depends(functions.json_body)):
     try:
-        body, message = await request.json(), "Deleted boundary conditions.\n"
+        message = "Deleted boundary conditions.\n"
         project_name, _ = functions.project_definer(body.get('projectName'), user)
-        boundary_name = body.get('boundaryName')
         path = os.path.normpath(os.path.join(PROJECT_ROOT, project_name, "input"))
         water_lelvel_path = os.path.normpath(os.path.join(path, "WaterLevel.bc"))
         contaminant_path = os.path.normpath(os.path.join(path, "Contaminant.bc"))
         ext_path = os.path.normpath(os.path.join(path, "FlowFM_bnd.ext"))
         # Delete file
-        for boundary in boundary_name:
+        for boundary in body.get('boundaryName'):
             boundary_path = os.path.normpath(os.path.join(path, f"{boundary}.pli"))
             if os.path.exists(boundary_path):
                 os.remove(boundary_path)
@@ -584,8 +575,7 @@ async def save_obs(request: Request, user=Depends(functions.basic_auth)):
 
 # Save meteo data to project
 @router.post("/save_meteo")
-async def save_meteo(request: Request, user=Depends(functions.basic_auth)):
-    body = await request.json()
+def save_meteo(user=Depends(functions.basic_auth), body: dict = Depends(functions.json_body)):
     try:
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         content = 'QUANTITY=humidity_airtemperature_cloudiness\n' + \
@@ -598,8 +588,7 @@ async def save_meteo(request: Request, user=Depends(functions.basic_auth)):
 
 # Save meteo data to project
 @router.post("/save_weather")
-async def save_weather(request: Request, user=Depends(functions.basic_auth)):
-    body = await request.json()
+def save_weather(user=Depends(functions.basic_auth), body: dict = Depends(functions.json_body)):
     try:
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         content = 'QUANTITY=windxy\n' + 'FILENAME=windxy.tim\n' + 'FILETYPE=2\n' + 'METHOD=1\n' + 'OPERAND=+'
@@ -611,9 +600,8 @@ async def save_weather(request: Request, user=Depends(functions.basic_auth)):
 
 # Create MDU file
 @router.post("/generate_mdu")
-async def generate_mdu(request: Request, user=Depends(functions.basic_auth)):
+def generate_mdu(user=Depends(functions.basic_auth), body: dict = Depends(functions.json_body)):
     try:
-        body = await request.json()
         params = dict(body.get('params'))
         project_name, _ = functions.project_definer(params['project_name'], user)
         # Create MDU file
@@ -628,10 +616,11 @@ async def generate_mdu(request: Request, user=Depends(functions.basic_auth)):
     except Exception as e: functions.error('/generate_mdu', e)
 
 @router.post("/grid_from_nc")
-async def grid_from_nc(file: UploadFile = File(...), user=Depends(functions.basic_auth)):
+def grid_from_nc(file: UploadFile = File(...)):
+    tmp_path = None
     try:
         with tempfile.NamedTemporaryFile(suffix='.nc', delete=False) as tmp:
-            shutil.copyfileobj(file.file, tmp); tmp_path = tmp.name
+            shutil.copyfileobj(file.file, tmp, 1024 * 1024); tmp_path = tmp.name
         with xr.open_dataset(tmp_path) as ds:
             gdf = functions.unstructuredGridCreator(ds.load())
         if gdf.empty:
@@ -640,3 +629,5 @@ async def grid_from_nc(file: UploadFile = File(...), user=Depends(functions.basi
         elif gdf.crs.to_epsg() != 4326: gdf = gdf.to_crs("EPSG:4326")
         return JSONResponse({"status": "ok", "content": json.loads(gdf.to_json())})
     except Exception as e: functions.error('/grid_from_nc', e)
+    finally:
+        if tmp_path and os.path.exists(tmp_path): functions.safe_remove(tmp_path)

@@ -23,8 +23,7 @@ async def auth_check(request: Request, user=Depends(functions.basic_auth)):
     }
 
 @router.post("/get_timezone")
-async def get_timezone(request: Request):
-    body = await request.json()
+def get_timezone(body=Depends(functions.json_body)):
     query, count = body.get('query'), int(body.get('n'))
     return functions.time_zone_get(query, count)
 
@@ -53,9 +52,8 @@ async def reset_config(request: Request, user=Depends(functions.basic_auth)):
     
 # Create a new project with necessary folders
 @router.post("/setup_new_project")
-async def setup_new_project(request: Request, user=Depends(functions.basic_auth)):
+def setup_new_project(user=Depends(functions.basic_auth), body=Depends(functions.json_body)):
     try:
-        body = await request.json()
         project_name, _ = functions.project_definer(body.get('projectName'), user, must_exist=False)
         project_dir = os.path.normpath(os.path.join(PROJECT_ROOT, project_name))
         os.makedirs(project_dir, exist_ok=True)
@@ -121,9 +119,8 @@ async def delete_project(request: Request, user=Depends(functions.basic_auth)):
             except asyncio.CancelledError: pass
 
 @router.post("/select_project")
-async def select_project(request: Request, user=Depends(functions.basic_auth)):
+def select_project(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
-        body = await request.json()
         key, folder_check = body.get('key'), body.get('folder_check')
         key_checker, name = body.get('keyChecked'), body.get('filename')
         if name == 'None' or name == 'undefined':
@@ -352,8 +349,7 @@ async def setup_database(request: Request, user=Depends(functions.basic_auth)):
             except asyncio.CancelledError: pass
 
 @router.post("/get_config_files")
-async def get_config_files(request: Request, user=Depends(functions.basic_auth)):
-    body = await request.json()
+def get_config_files(user=Depends(functions.basic_auth), body=Depends(functions.json_body)):
     # User comes from the SESSION, never from 'userName' in the body (it allowed reading other users' projects)
     # "<owner>:<project>" = project shared with this user (project_definer checks the share)
     sample = (functions.public_refs() or ['demo'])[0]           # fallback: the sample project ("public:demo")

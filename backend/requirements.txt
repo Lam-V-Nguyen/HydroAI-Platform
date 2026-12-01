@@ -8,7 +8,7 @@
 # python tools/manage_users.py list
 
 
-uvicorn==0.46.0
+uvicorn[standard]==0.46.0
 fastapi==0.136.1
 msgpack==1.1.2
 redis==7.4.0
@@ -18,13 +18,9 @@ optuna==4.8.0
 python-multipart==0.0.27
 sknw==0.15
 hydromt-wflow==1.0.1
-ipywidgets==8.1.8
 cdsapi==0.7.7
-terracatalogueclient==0.1.19
 scikit-image==0.26.0
-# numpy==1.26.4 # Important
 numpy>=2.0,<2.4
-seaborn==0.13.2
 dask[complete]==2026.1.2
 rio-tiler==9.4.12
 xugrid>=0.12

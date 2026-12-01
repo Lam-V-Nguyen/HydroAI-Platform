@@ -21,8 +21,7 @@ router, process_lock = APIRouter(), threading.Lock()
 _META, NO_STORE = {}, {"Cache-Control": "no-cache"}
 
 @router.post("/flow_project")
-async def flow_project(request: Request, user=Depends(functions.basic_auth)):
-    body = await request.json()
+def flow_project(user=Depends(functions.basic_auth), body: dict = Depends(functions.json_body)):
     try:
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         flow_name, content, content['water'], content['dtm'] = body.get('flowName'), {}, '', ''
@@ -113,7 +112,7 @@ def water_upload(projectName: str = Form(...), file: UploadFile = File(...),
     except Exception as e: functions.error('/water_upload', e)
 
 @router.post("/water_delete")
-def water_delete(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
+def water_delete(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         flow_name = body.get('flowName')
@@ -132,17 +131,19 @@ async def upload_terrain_flow(file: UploadFile = File(...), flowName: str = Form
         flow_dir = os.path.normpath(os.path.join(PROJECT_ROOT, project_name, "flows", flowName))
         os.makedirs(flow_dir, exist_ok=True)
         terrain_path = os.path.normpath(os.path.join(flow_dir, 'dem.tif'))
-        with open(terrain_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-        content = data_functions.prepare_terrain(project_name, terrain_path)
+        def _save_and_prepare():                          # worker thread; one upload at a time per DEM file
+            with functions.path_lock(terrain_path):
+                with open(terrain_path, "wb") as buffer:
+                    shutil.copyfileobj(file.file, buffer, 1024 * 1024)
+                return data_functions.prepare_terrain(project_name, terrain_path)
+        content = await run_in_threadpool(_save_and_prepare)
         return JSONResponse(content)
     except Exception as e: functions.error('/upload_terrain_flow', e)
     finally: await file.close()
 
 @router.post("/catchment_definer")
-async def catchment_definer(request: Request, user=Depends(functions.basic_auth)):
+def catchment_definer(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
-        body = await request.json()
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         lat, lon = float(body.get('lat')), float(body.get('lon'))
         folder, dem_name = body.get('folder'), body.get('fileName')
@@ -153,7 +154,7 @@ async def catchment_definer(request: Request, user=Depends(functions.basic_auth)
     except Exception as e: functions.error('/catchment_definer', e)
 
 @router.post("/clip_dem")
-def clip_dem(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
+def clip_dem(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         flow_name, catchment = body.get('flowName'), body.get('catchment')
@@ -216,7 +217,7 @@ def geojson_upload(file: UploadFile = File(...)):
     finally: file.file.close()
 
 @router.post("/data_upload")
-def data_upload(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
+def data_upload(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
         status, key, content = 'ok', body.get('key'), None
         if key == "soil":
@@ -326,9 +327,8 @@ def data_upload(request: Request, body: dict = Depends(functions.json_body), use
     except Exception as e: functions.error('/data_upload', e)
 
 @router.post("/check_soil")
-async def check_soil(request: Request, user=Depends(functions.basic_auth)):
+def check_soil(user=Depends(functions.basic_auth), body: dict = Depends(functions.json_body)):
     try:
-        body = await request.json()
         projectName, flow_name = body.get('projectName'), body.get('flowName')
         project_name, _ = functions.project_definer(projectName, user)
         flow_dir, content = os.path.normpath(os.path.join(PROJECT_ROOT, project_name, "flows", flow_name)), []
@@ -347,7 +347,7 @@ async def check_soil(request: Request, user=Depends(functions.basic_auth)):
     except Exception as e: functions.error('/check_soil', e)
 
 @router.post("/soil_upload")
-def soil_upload(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
+def soil_upload(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         flow_name, layer = body.get('flowName'), body.get('layerName')
@@ -369,7 +369,7 @@ def soil_upload(request: Request, body: dict = Depends(functions.json_body), use
             vmin, vmax = float(values.min()), float(values.max())
             west, south, east, north = transform_bounds(src.crs, "EPSG:4326", *src.bounds)
         bounds = [[south, west], [north, east]]
-        tile_url = f"/{project_name}/{file_name}/{{z}}/{{x}}/{{y}}.png"
+        tile_url = f"/{project_name}/{file_name}/{{z}}/{{x}}/{{y}}.png?v={int(os.path.getmtime(soil_path))}"
         contents = {"tile_url": tile_url, "bounds": bounds, "min_max": [vmin, vmax]}
         return JSONResponse({'status': 'ok', 'content': contents})
     except Exception as e: functions.error('/soil_upload', e)
@@ -440,9 +440,8 @@ def river_upload(file: UploadFile = File(...), key: str = Form(...), threshold: 
         file.file.close()
 
 @router.post("/polygon_clip")
-async def polygon_clip(request: Request):
+def polygon_clip(body: dict = Depends(functions.json_body)):
     try:
-        body = await request.json()
         base_layer, clip_layer = body.get('baseLayer'), body.get('clipLayer')
         base_layer = gpd.GeoDataFrame.from_features(base_layer, crs="EPSG:4326")
         clip_layer = gpd.GeoDataFrame.from_features(clip_layer, crs="EPSG:4326")
@@ -460,7 +459,7 @@ async def polygon_clip(request: Request):
     except Exception as e: functions.error('/polygon_clip', e)
 
 @router.post("/river_saver")
-def river_saver(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
+def river_saver(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         flow_name, data = body.get('flowName'), body.get('data')
