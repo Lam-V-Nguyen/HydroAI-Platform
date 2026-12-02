@@ -97,6 +97,7 @@ VELOCITY_PAIRS = [
 ]
 PERIODS = {"1d": 1, "7d": 7, "30d": 30, "90d": 90, "all": None}
 SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2, "info": 3}
+DATUM_TOLERANCE = 2.0   # m: allowed distance between water level and shoreline bed level
 # Map HYD variables on the Dashboard (name in map file -> lable, unit, color bar)
 HYD_MAP_VARS = {
     "mesh2d_tem1": {"label": "Temperature", "unit": "°C", "palette": "thermal"},
@@ -118,6 +119,8 @@ SKIP_WAQ = {"station_name", "station_x", "station_y", "station_z", "nTimesDlwqBn
 HIS_TO_MAP = {"temperature": "mesh2d_tem1", "salinity": "mesh2d_sa1", "velocity_magnitude": 
     "mesh2d_ucmag", "waterlevel": "mesh2d_s1", "Contaminant": "mesh2d_Contaminant"}
 CACHE_TTL = 300  # seconds
+SOURCE_MIN_DEPTH, SOURCE_MAX_SNAP = 1.0, 200.0         # source point: min. cell depth (m), max. snap distance (m)
+
 
 # ----------------------------------------------------------------------------------------------
 # Observation quality control – raw data, before interpolation to the selected depths.
@@ -174,6 +177,9 @@ VARIABLES = {
 ELEV_SENSITIVE = {"t2m", "d2m", "skt", "sp"}
 ALIASES = {"fg10": ("i10fg",), "i10fg": ("fg10",)}
 NVE_THEMES = {"windSpeed10m1h": "Wind Speed_10m (m/s)", "windDirection10m1h": "Wind Direction_10m (°)"}
+NVE_WATER_TEMP, NVE_AIR_TEMP = "1003", "17"          # HydAPI parameters: water / air temperature
+WATER_TEMP_COL, AIR_TEMP_COL = "Water Temperature (°C)", "Air Temperature (°C)"
+WATER_TEMP_WINDOW_DAYS, WATER_TEMP_MAX_GAP_H = 5, 24  # air->water running mean (days); gaps in 1003 filled by interpolation (h)
 
 # Flow
 VIEW_DIR, FORMAT, LAYER_SEP, M_PER_DEG = "viewer", 1, "__layer", 111_320.0

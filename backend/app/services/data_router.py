@@ -542,7 +542,8 @@ async def download_nve(request: Request, user=Depends(functions.basic_auth)):
             "started_at": now, "heartbeat": now}
         _start_job(key_process, data_functions.nve_downloader,
             (key, api_key, url, dir, processes, key_process, ids,
-                columns, variables, interval, start, end, time_zone, body.get('logFile')
+                columns, variables, interval, start, end, time_zone, 
+                body.get('logFile'), bool(body.get('waterTemp', False))
             )
         )
     return JSONResponse({"status": "ok", "message": "Weather downloading started"})

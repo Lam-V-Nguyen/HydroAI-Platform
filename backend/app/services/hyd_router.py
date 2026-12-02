@@ -1,7 +1,7 @@
 import os, re, asyncio, shutil, tempfile, json
 from fastapi import APIRouter, Request, Depends, UploadFile, File
 from fastapi.responses import JSONResponse
-from services import functions
+from services import functions, constants
 from config import PROJECT_ROOT, SOURCE_BACKEND
 import numpy as np, xarray as xr
 from datetime import datetime, timezone, timedelta
@@ -506,8 +506,10 @@ async def save_source(request: Request, user=Depends(functions.basic_auth)):
         path = os.path.normpath(os.path.join(PROJECT_ROOT, project_name, "input"))        
         async with lock:
             os.makedirs(path, exist_ok=True)
+            # Safety net: a source outside the grid is silently dropped by D-Flow FM -> move it into the grid
+            lon, lat, note = functions.source_in_grid(path, lon, lat, body.get('minDepth'))
             update_content = 'QUANTITY=discharge_salinity_temperature_sorsin\n' + \
-                f'FILENAME={source_name}.pli\n' + 'FILETYPE=9\n' + 'METHOD=1\n' + 'OPERAND=O\n' + 'AREA=1'
+                f'FILENAME={source_name}.pli\n' + 'FILETYPE=9\n' + 'METHOD=1\n' + 'OPERAND=O'
             # Write old format boundary file (*.ext)
             ext_path = os.path.normpath(os.path.join(path, "FlowFM.ext"))
             if os.path.exists(ext_path):
@@ -518,11 +520,8 @@ async def save_source(request: Request, user=Depends(functions.basic_auth)):
                 updated = False
                 for i, block in enumerate(blocks):
                     if f'FILENAME={source_name}.pli' in block:
-                        blocks[i] = update_content
-                        updated = True
-                        break
-                if not updated:
-                    blocks.append(update_content)
+                        blocks[i] = update_content; updated = True; break
+                if not updated: blocks.append(update_content)
                 new_content = '\n\n'.join(blocks)
             else: new_content = f"\n{update_content}\n"
             with open(ext_path, 'w', encoding=functions.encoding_detect(ext_path)) as f:
@@ -542,7 +541,9 @@ async def save_source(request: Request, user=Depends(functions.basic_auth)):
                     if int(BCCheck)==1: values = [str(t)] + [str(r) for r in row[1:]]
                     else: values = [str(t)] + [str(r) for r in row[1:-1]]
                     f.write('  '.join(values) + '\n')
-            return JSONResponse({"status": 'ok', "message": f"Source '{source_name}' saved successfully."})
+            return JSONResponse({"status": 'ok', "message": f"Source '{source_name}' saved successfully." + note, 
+                "lat": lat, "lon": lon}
+            )
     except Exception as e: functions.error('/save_source', e)
 
 # Save observations data to project
@@ -599,6 +600,41 @@ def save_weather(user=Depends(functions.basic_auth), body: dict = Depends(functi
     except Exception as e: functions.error('/save_weather', e)
 
 # Create MDU file
+def _datum_check(input_dir: str, net_file: str, init_wl) -> str:
+    """Bed level, initial water level and water-level boundary must use the SAME vertical datum.
+    Shoreline bed level = highest node level; the water level should be close to it."""
+    net_path = os.path.normpath(os.path.join(input_dir, net_file)) if net_file else ''
+    if not net_path or not os.path.exists(net_path): return ''
+    try:
+        with xr.open_dataset(net_path) as ds:
+            if 'mesh2d_node_z' not in ds: return ''
+            z = np.asarray(ds['mesh2d_node_z'].values, dtype=float)
+    except Exception: return ''
+    z = z[np.isfinite(z) & (z > -998)]
+    if z.size == 0: return ''
+    z_shore, z_bed, notes = float(z.max()), float(z.min()), []
+    if np.median(z) > 0:
+        notes.append(f"- Bed levels in the grid are mostly POSITIVE (median {np.median(z):.2f} m). D-Flow FM expects bed "
+            "levels (z up): a 100 m deep point must be -100 m. Re-save the grid.")
+    levels = {}
+    try: levels['Initial water level (WaterLevIni)'] = [float(init_wl)]
+    except (TypeError, ValueError): pass
+    bc_path = os.path.join(input_dir, 'WaterLevel.bc')
+    if os.path.exists(bc_path):
+        with open(bc_path, 'r', encoding=functions.encoding_detect(bc_path)) as f:
+            vals = [ln.split() for ln in f if ln.strip()[:1].isdigit()]
+        vals = [float(v[1]) for v in vals if len(v) >= 2]
+        if vals: levels['Water-level boundary (WaterLevel.bc)'] = vals
+    for name, vals in levels.items():
+        lo, hi = min(vals), max(vals)
+        if hi < z_bed: notes.append(f"- {name} = {hi:g} m is below the deepest bed level ({z_bed:g} m): the lake is dry.")
+        elif lo > z_shore + constants.DATUM_TOLERANCE or hi < z_shore - constants.DATUM_TOLERANCE:
+            rng = f"{lo:g}" if lo == hi else f"{lo:g}…{hi:g}"
+            notes.append(f"- {name} = {rng} m, but the shoreline bed level is {z_shore:g} m "
+                f"(difference {((lo + hi) / 2) - z_shore:+.2f} m). Check that both use the same datum "
+                "(e.g. lake surface = 0 m, or NN2000).")
+    return '\n'.join(notes)
+
 @router.post("/generate_mdu")
 def generate_mdu(user=Depends(functions.basic_auth), body: dict = Depends(functions.json_body)):
     try:
@@ -612,7 +648,10 @@ def generate_mdu(user=Depends(functions.basic_auth), body: dict = Depends(functi
         path = os.path.normpath(os.path.join(project_path, 'FlowFM.mdu'))
         with open(path, 'w', encoding=functions.encoding_detect(path)) as file:
             file.write(file_content)
-        return JSONResponse({"status": 'ok', "message": f"Scenario '{project_name}' is created/modified successfully!"})
+        message = f"Scenario '{project_name}' is created/modified successfully!"
+        warning = _datum_check(project_path, params.get('netNC_file', ''), params.get('initial_waterlevel', ''))
+        if warning: message += f"\n\nWARNING:\n{warning}"
+        return JSONResponse({"status": 'ok', "message": message})
     except Exception as e: functions.error('/generate_mdu', e)
 
 @router.post("/grid_from_nc")
@@ -622,12 +661,18 @@ def grid_from_nc(file: UploadFile = File(...)):
         with tempfile.NamedTemporaryFile(suffix='.nc', delete=False) as tmp:
             shutil.copyfileobj(file.file, tmp, 1024 * 1024); tmp_path = tmp.name
         with xr.open_dataset(tmp_path) as ds:
-            gdf = functions.unstructuredGridCreator(ds.load())
+            ds = ds.load()
+            gdf = functions.unstructuredGridCreator(ds)
+            info = functions.grid_faces_info(ds)
         if gdf.empty:
             return JSONResponse({"status": "error", "message": "The NetCDF file does not contain an unstructured grid."})
         if gdf.crs is None: gdf = gdf.set_crs("EPSG:4326")    # no CRS: assume WGS84
         elif gdf.crs.to_epsg() != 4326: gdf = gdf.to_crs("EPSG:4326")
-        return JSONResponse({"status": "ok", "content": json.loads(gdf.to_json())})
+        z_shore = None
+        if info is not None and len(info["bed"]) == len(gdf):   # bed level per cell (used to snap sources)
+            gdf["bed"] = [None if not np.isfinite(b) else round(float(b), 3) for b in info["bed"]]
+            z_shore = None if not np.isfinite(info["z_shore"]) else float(info["z_shore"])
+        return JSONResponse({"status": "ok", "content": json.loads(gdf.to_json()), "zShore": z_shore})
     except Exception as e: functions.error('/grid_from_nc', e)
     finally:
         if tmp_path and os.path.exists(tmp_path): functions.safe_remove(tmp_path)

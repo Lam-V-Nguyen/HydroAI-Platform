@@ -303,7 +303,7 @@ export class DashboardMap {
                 style: (f) => ({ color: '#60a5fa', weight: Math.min(4, 1 + (f.properties?.Width || 0.5)), opacity: 0.8 }), interactive: false }),
             bathymetry: (pts) => L.layerGroup(pts.map(([la, lo, d]) => L.circleMarker([la, lo], {
                 renderer: bathyRenderer, radius: 2.4, stroke: false, fillOpacity: 0.85, fillColor: paletteColor(d / maxD, 'bathymetry'),
-            }).bindTooltip(`${d.toFixed(0)} m`, { className: 'dash-tooltip' }))),
+            }).bindTooltip(`Depth: ${d.toFixed(1)} m`, { className: 'dash-tooltip' }))),
         };
         Object.entries(makers).forEach(([key, make]) => {
             if (!this.contextAvail[key]) { this.contextItems[key] = []; this.itemLayers[key] = {}; return; }

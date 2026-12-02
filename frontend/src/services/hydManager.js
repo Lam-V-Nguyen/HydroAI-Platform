@@ -416,6 +416,9 @@ async function hydManager(){
             lon: lon, data: table.rows, BC: 1, timeZone: getLastTimeZone()
         };
         const data = await jsonLoader('save_source', content);
+        if (data.lat !== undefined && data.lon !== undefined) {   // the server may move a source lying outside the grid
+            obj.sourceLatitude.value = data.lat; obj.sourceLongitude.value = data.lon;
+        }
         const src = await updateTable(obj.sourceRemoveTable, obj.sourceSelectorRemove, nameProject);
         signalSender('drawScenario', { sources: src?.points || [] }); alert(data.message);
     });

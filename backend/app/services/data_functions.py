@@ -474,8 +474,63 @@ def _nve_station_name(base_url, headers, station_id, logger):
         logger.warning(f"  Cannot read station name for {station_id}: {e}")
         return ""
 
-def nve_downloader(key:str, api_key:str, url:str, dir:str, processes:dict, key_process:str, 
-    ids:list, columns:list, vars:list, interval:int, start:str, end:str, time_zone:str, log_file:str):
+def _nve_station_coords(base_url, headers, station_id, logger):
+    try:
+        r = _nve_get(f"{base_url}/Stations", headers, {"StationId": station_id}, logger)
+        if r.status_code != 200: return None
+        data = (r.json().get("data") or [{}])[0]
+        lat, lon = data.get("latitude"), data.get("longitude")
+        return (float(lat), float(lon)) if lat is not None and lon is not None else None
+    except Exception as e:
+        logger.warning(f"  Cannot read coordinates for {station_id}: {e}")
+        return None
+
+def _air_to_water_temperature(air: pd.Series) -> pd.Series:
+    """Simple estimate of stream temperature from air temperature (hourly, UTC index):
+    centred 5-day running mean of the air temperature, never below 0 °C (liquid water)."""
+    air = air.astype(float).sort_index()
+    return air.rolling(f"{constants.WATER_TEMP_WINDOW_DAYS}D", center=True, min_periods=1).mean().clip(lower=0.0)
+
+def _fill_water_temperature(df, base_url, headers, logger):
+    """Adds/completes WATER_TEMP_COL for each station: NVE water temperature (1003) where measured,
+    otherwise estimated from air temperature: NVE station (17) or, if missing, Open-Meteo at the station."""
+    wt, at = constants.WATER_TEMP_COL, constants.AIR_TEMP_COL
+    out = []
+    for sid, g in df.groupby("stationId", sort=False):
+        g = g.set_index("Time").sort_index()
+        water = g[wt] if wt in g else pd.Series(np.nan, index=g.index)
+        measured = int(water.notna().sum())
+        water = water.interpolate(method="time", limit=constants.WATER_TEMP_MAX_GAP_H, limit_area="inside")
+        if water.isna().any():
+            air = g[at] if at in g and g[at].notna().any() else None
+            src = f"NVE air temperature (17) at station {sid}"
+            if air is None:
+                coords = _nve_station_coords(base_url, headers, sid, logger)
+                if coords is None: logger.warning(f"  {sid}: no coordinates -> water temperature cannot be estimated.")
+                else:
+                    pad = pd.Timedelta(days=constants.WATER_TEMP_WINDOW_DAYS)
+                    t0, t1 = g.index.min() - pad, g.index.max() + pad
+                    hours = pd.date_range(t0.tz_convert(None).floor("h"), t1.tz_convert(None).ceil("h"), freq="h")
+                    try:
+                        om, _, _ = weather_functions.open_meteo_point(coords[0], coords[1], hours, logger)
+                        air = pd.Series((om["t_k"] - 273.15).values, index=hours.tz_localize("UTC"))
+                        src = f"Open-Meteo air temperature at ({coords[0]:.4f}, {coords[1]:.4f})"
+                    except Exception as e: logger.warning(f"  {sid}: Open-Meteo air temperature failed ({e}).")
+            if air is not None:
+                est = _air_to_water_temperature(air.dropna())
+                est = est.reindex(est.index.union(g.index)).interpolate(method="time").reindex(g.index)
+                n_est = int(water.isna().sum())
+                water = water.fillna(est)
+                logger.info(f"  {sid}: water temperature measured (1003) {measured} values, "
+                    f"estimated from {src} {n_est} values ({constants.WATER_TEMP_WINDOW_DAYS}-day mean, >= 0 °C).")
+        else: logger.info(f"  {sid}: water temperature measured (1003) for the whole period.")
+        if water.isna().any(): logger.warning(f"  {sid}: {int(water.isna().sum())} values without water temperature.")
+        g[wt] = water.round(2)
+        out.append(g.reset_index())
+    return pd.concat(out, ignore_index=True)
+
+def nve_downloader(key:str, api_key:str, url:str, dir:str, processes:dict, key_process:str, ids:list, columns:list, 
+    vars:list, interval:int, start:str, end:str, time_zone:str, log_file:str, water_temp:bool=False):
     log_path = os.path.join(dir, "logs", log_file)
     if os.path.exists(log_path): os.remove(log_path)
     logger = flow_functions.setup_logger(key, log_path)
@@ -493,6 +548,10 @@ def nve_downloader(key:str, api_key:str, url:str, dir:str, processes:dict, key_p
             raise ValueError(f"ResolutionTime {interval} is invalid. HydAPI only support 0 (inst), 60 (hourly), 1440 (daily).")
         headers = {"X-API-Key": api_key, "Accept": "application/json"}
         base_url = url.rsplit("/", 1)[0]
+        vars, columns = list(vars), list(columns)
+        if water_temp:   # water temperature (1003) + air temperature (17) for the estimate where 1003 is missing
+            for p, c in ((constants.NVE_WATER_TEMP, constants.WATER_TEMP_COL), (constants.NVE_AIR_TEMP, constants.AIR_TEMP_COL)):
+                if p not in vars: vars.append(p); columns.append(c)
         logger.info("NVE downloader started.")
         logger.info(f"Local: {start} -> {end} ({time_zone}) | UTC: {start_time} -> {end_time} | ResolutionTime={interval}")
         logger.info("=" * 60); frames, n_series, names = [], 0, {}
@@ -552,12 +611,15 @@ def nve_downloader(key:str, api_key:str, url:str, dir:str, processes:dict, key_p
         for sid in df["stationId"].unique():
             if not names.get(sid): names[sid] = _nve_station_name(base_url, headers, sid, logger)
         df["stationName"] = df["stationId"].map(names).fillna("")
+        if water_temp: df = _fill_water_temperature(df, base_url, headers, logger)
         value_cols = [c for c in dict.fromkeys(columns) if c in df.columns]
         df = df[["Time", "stationId", "stationName"] + value_cols]
         df["Time"] = functions.utc_to_local(df["Time"], time_zone)
         logger.info("Stations: " + ", ".join(f"{k} ({v})" for k, v in names.items()))
         csv_path = os.path.normpath(os.path.join(dir, f"{key}.csv"))
-        if 'Discharge (m³/s)' in columns: df = df[["Time", "Discharge (m³/s)"]]
+        if 'Discharge (m³/s)' in columns:   # HYD source: Time, Discharge (+ Water Temperature right next to it)
+            keep = ["Time", "Discharge (m³/s)"] + ([constants.WATER_TEMP_COL] if constants.WATER_TEMP_COL in df else [])
+            df = df[[c for c in keep if c in df.columns]]
         df.to_csv(csv_path, index=False)
         logger.info(f"{n_series} serie(s) | table {df.shape[0]} rows × {df.shape[1]} columns")
         logger.info(f"Saved data to: {csv_path}")

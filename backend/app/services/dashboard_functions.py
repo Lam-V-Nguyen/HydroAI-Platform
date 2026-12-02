@@ -143,7 +143,6 @@ def classify(value, rule: dict) -> str:
 
 def find_rule(name: str, subs: dict | None = None) -> dict | None:
     if subs is None: subs = load_thresholds()["substances"]
-    subs = load_thresholds()["substances"]
     key = name.replace("mesh2d_2d_", "").replace("mesh2d_", "")
     if key in subs: return subs[key]
     low = key.lower()
@@ -586,7 +585,6 @@ def _depth_points_cached(path: str, max_points: int, mtime: float) -> list[list[
         df = df[need].apply(pd.to_numeric, errors="coerce").dropna()       # only drop rows missing these 3 columns
         df.columns = ["Lat", "Lon", "Depth"]
         if len(df) > max_points: df = df.sample(max_points, random_state=7)
-        df["Depth"] = df["Depth"].abs()
         return df.round(5).values.tolist()
     except Exception:
         traceback.print_exc()

@@ -78,7 +78,11 @@
 }
 .row-radio input, .row-radio label { cursor: pointer; }
 
-
+/* checkbox + long label inside a .row tile: full width, label wraps instead of overflowing */
+.tile .row .row-checkbox { flex: 1 1 100%; min-width: 0; margin: 0; align-items: flex-start; }
+.tile .row .row-checkbox input[type="checkbox"] { flex: 0 0 auto; padding: 0; margin-top: 3px; cursor: pointer; }
+.tile .row .row-checkbox label { flex: 1 1 auto; min-width: 0; white-space: normal; overflow-wrap: anywhere; cursor: pointer; }
+.row-checkbox .checkbox-note { display: block; margin-top: 3px; font-size: 12px; line-height: 1.35; color: var(--muted); }
 
 .tile .row select { 
   flex: 2 1 150px; padding: 8px 12px; border-radius: 12px; font-size: 16px;

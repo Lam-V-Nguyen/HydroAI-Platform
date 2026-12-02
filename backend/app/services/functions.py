@@ -1,4 +1,4 @@
-import os, json, chardet, asyncio, stat, time, re, shapely, threading
+import os, json, chardet, asyncio, stat, time, re, shapely, threading, glob
 import shutil, base64, signal, subprocess, gc, logging, contextvars, secrets as _secrets
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.responses import Response
@@ -8,7 +8,7 @@ from scipy.ndimage import distance_transform_edt, gaussian_filter
 from config import PROJECT_ROOT, COOKIE_NAME, SHOW_ERROR_DETAILS, \
     MAX_SOLVER_PROCESSES, PUBLIC_PROJECTS, DATA_DIR, MAX_JOBS_PER_USER
 from uuid import uuid4
-from shapely.geometry import Polygon, MultiPolygon
+from shapely.geometry import Polygon, MultiPolygon, Point
 import numpy as np, xarray as xr, pandas as pd
 import geopandas as gpd, dask, dask.array as da
 from geopandas.array import GeometryArray
@@ -656,6 +656,93 @@ def unstructuredGridCreator(data_map: xr.Dataset) -> gpd.GeoDataFrame:
         else: grid = gpd.GeoDataFrame(geometry=polygons, crs="EPSG:4326")
     else: grid = gpd.GeoDataFrame(geometry=polygons, crs="EPSG:4326")
     return grid
+
+def _net_file(input_dir: str) -> str:
+    """Net file of the scenario: NetFile in FlowFM.mdu, otherwise the first UGRID *.nc in the input folder."""
+    mdu = os.path.join(input_dir, "FlowFM.mdu")
+    if os.path.exists(mdu):
+        with open(mdu, 'r', encoding=encoding_detect(mdu)) as f:
+            m = re.search(r'^\s*NetFile\s*=\s*([^#\s]+)', f.read(), re.M | re.I)
+        if m and os.path.exists(p := os.path.normpath(os.path.join(input_dir, m.group(1)))): return p
+    for p in sorted(glob.glob(os.path.join(input_dir, "*.nc"))):
+        try:
+            with xr.open_dataset(p) as ds:
+                if 'mesh2d_face_nodes' in ds and 'mesh2d_node_x' in ds: return p
+        except Exception: continue
+    return ''
+
+def source_in_grid(input_dir: str, lon, lat, min_depth=None):
+    """Returns (lon, lat, note). The point is moved into the grid only when it lies OUTSIDE every cell
+    (a point placed inside the grid is kept, even in a shallow cell)."""
+    net = _net_file(input_dir)
+    if not net: return lon, lat, ''
+    try:
+        with xr.open_dataset(net) as ds: info = grid_faces_info(ds.load())
+        if info is None: return lon, lat, ''
+        x, y = float(lon), float(lat)
+        p = Point(x, y)
+        d = _dist_m(info, x, y)
+        if any(info["polys"][i].covers(p) for i in np.argsort(d)[:20]): return lon, lat, ''
+        md = constants.SOURCE_MIN_DEPTH if min_depth in (None, '') else float(min_depth)
+        r = snap_to_grid(info, x, y, md)
+        if not r["moved"]:
+            return lon, lat, (f"\n\nWARNING: the source lies {r['dist']:.0f} m outside the grid and no cell is closer than "
+                f"{constants.SOURCE_MAX_SNAP:.0f} m. D-Flow FM will ignore it: move the point into the grid.")
+        note = (f"\n\nNOTE: the source was outside the grid and was moved {r['dist']:.1f} m to the nearest cell"
+            f" (depth {r['depth']:.1f} m): {r['lat']:.6f}, {r['lon']:.6f}.")
+        if r["status"] == "snapped_shallow": note += f" No cell deeper than {md:g} m within {constants.SOURCE_MAX_SNAP:.0f} m."
+        return f"{r['lon']:.8f}", f"{r['lat']:.8f}", note
+    except Exception as e:
+        return lon, lat, f"\n\nWARNING: the source could not be checked against the grid ({e})."
+
+# ---------- Sources: bed level per cell and snapping a source point into the grid ----------
+def grid_faces_info(ds: xr.Dataset) -> dict | None:
+    """Faces of a UGRID net file: polygons, centres, bed level (D-Flow FM BedlevType=3: lowest edge level,
+    edge level = mean of its 2 nodes) and the shoreline level (highest node level). Coordinates as in the file."""
+    if not {'mesh2d_node_x', 'mesh2d_node_y', 'mesh2d_face_nodes'} <= set(ds.variables): return None
+    x = np.asarray(ds['mesh2d_node_x'].values, dtype=float); y = np.asarray(ds['mesh2d_node_y'].values, dtype=float)
+    z = np.asarray(ds['mesh2d_node_z'].values, dtype=float) if 'mesh2d_node_z' in ds else None
+    if z is not None: z = np.where(np.isfinite(z) & (z > -998), z, np.nan)
+    fn = np.asarray(ds['mesh2d_face_nodes'].values, dtype=float)
+    start = int(ds['mesh2d_face_nodes'].attrs.get('start_index', 1))
+    polys, cx, cy, bed = [], [], [], []
+    for row in fn:
+        ids = row[np.isfinite(row) & (row >= start)].astype(int) - start
+        if ids.size < 3: continue
+        polys.append(Polygon(np.column_stack([x[ids], y[ids]])))
+        cx.append(x[ids].mean()); cy.append(y[ids].mean())
+        bed.append(np.nanmin(0.5 * (z[ids] + z[np.roll(ids, -1)])) if z is not None else np.nan)
+    z_shore = float(np.nanmax(z)) if z is not None and np.isfinite(z).any() else np.nan
+    return {"polys": polys, "cx": np.asarray(cx), "cy": np.asarray(cy), "bed": np.asarray(bed, dtype=float), "z_shore": z_shore}
+
+def _dist_m(info: dict, lon: float, lat: float) -> np.ndarray:
+    dx, dy = info["cx"] - lon, info["cy"] - lat
+    if np.nanmax(np.abs(info["cx"])) <= 180 and np.nanmax(np.abs(info["cy"])) <= 90:   # lon/lat -> metres
+        dx, dy = dx * 111320.0 * np.cos(np.radians(lat)), dy * 110540.0
+    return np.hypot(dx, dy)
+
+def snap_to_grid(info: dict, lon: float, lat: float, min_depth: float = constants.SOURCE_MIN_DEPTH,
+    max_dist: float = constants.SOURCE_MAX_SNAP) -> dict:
+    """Keeps the point if it lies in a cell at least `min_depth` deep (below the shoreline level);
+    otherwise moves it to the centre of the nearest such cell within `max_dist` metres
+    (no cell deep enough: nearest cell of any depth). Returns new lon/lat, distance, depth and status."""
+    d = _dist_m(info, lon, lat); depth = info["z_shore"] - info["bed"]
+    p = shapely.geometry.Point(lon, lat)
+    cell = next((i for i in np.argsort(d)[:20] if info["polys"][i].covers(p)), None)
+    deep = ~np.isfinite(depth) | (depth >= min_depth)
+    if cell is not None and deep[cell]:
+        return {"lon": lon, "lat": lat, "moved": False, "dist": 0.0, "depth": float(depth[cell]), "status": "inside"}
+    cand = np.where(deep & (d <= max_dist))[0]
+    status = "snapped"
+    if cand.size == 0:
+        cand, status = np.where(d <= max_dist)[0], "snapped_shallow"
+    if cand.size == 0:
+        return {"lon": lon, "lat": lat, "moved": False, "dist": float(d.min()), "depth": float("nan"),
+            "status": "too_far" if cell is None else "inside_shallow"}
+    i = int(cand[np.argmin(d[cand])])
+    return {"lon": float(info["cx"][i]), "lat": float(info["cy"][i]), "moved": True,
+        "dist": float(d[i]), "depth": float(depth[i]), "status": status
+    }
 
 def fileWriter(template_path: str, params: dict) -> str:
     # Open the file and read its contents

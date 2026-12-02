@@ -63,6 +63,7 @@
                         <button class="tab-btn" data-tab="grid-edit-tab">Grid Modification</button>
                         <button class="tab-btn" data-tab="grid-generation-tab">Grid Generation</button>
                         <button class="tab-btn" data-tab="grid-optimization-tab">Grid Optimization</button>
+                        <button class="tab-btn" data-tab="grid-local-tab">Local Optimization</button>
                         <button class="tab-btn" data-tab="grid-interpolation-tab">Grid Interpolation</button>
                         <button class="tab-btn" data-tab="grid-save-tab">Export Grid</button>
                     </div>
@@ -138,6 +139,30 @@
                                 <input type="text" id="detail-level-to" value="500"> 
                             </label>
                             <button class="button-grid" id="optimize-grid">Optimize Orthogonality</button>
+                        </div>
+                    </div>
+                    <div class="tabpanel main-panel" data-panel="grid-local-tab">
+                        <div class="single-line" style="gap: 20px; flex-wrap: wrap;">
+                            <label class="checkbox-item" title="Number of links with the largest orthogonality to mark">
+                                <span>Worst links</span><input type="text" id="local-count" value="10">
+                            </label>
+                            <button class="button-grid" id="local-find-btn" style="background-color: rgb(59, 116, 97);"
+                                title="Mark the links with the largest orthogonality and add an area around each">Find Worst Links</button>
+                            <label class="checkbox-item" title="Left click: add a vertex. Right click: close the area">
+                                <input type="checkbox" id="local-draw-checkbox"><span>Draw Area</span>
+                            </label>
+                            <button class="button-grid" id="local-clear-btn" style="background-color: sandybrown;"
+                                title="Remove all areas (click one area on the map to remove only that one)">Clear Areas</button>
+                            <label class="checkbox-item" title="Cells around the areas that may also move, so the optimized part joins the rest of the grid smoothly (0 - 5). The grid outside this band is not changed.">
+                                <span>Transition (cells)</span><input type="text" id="local-band" value="1">
+                            </label>
+                            <label class="checkbox-item">
+                                <span>Iterations</span><input type="text" id="local-iterations" value="100">
+                            </label>
+                            <button class="button-grid" id="local-optimize-btn"
+                                title="Optimize only the areas and their transition band; the rest of the grid is not changed">Optimize Selected Areas</button>
+                            <button class="button-grid" id="local-undo-btn" style="background-color: gray;"
+                                title="Put back the grid from before the last local optimization">Undo</button>
                         </div>
                     </div>
                     <div class="tabpanel main-panel" data-panel="grid-interpolation-tab">

@@ -230,7 +230,15 @@ export async function orthoPlotter(data, plotDiv, titleX, titleY, chartTitle) {
     const has = k => data.some(d => d[k] !== undefined && d[k] !== null);
     const line = (y, name, extra = {}) => ({ x, y, mode: 'lines', type: 'scatter', name, connectgaps: false, ...extra });
     const traces = [];
-    if (has('interior_max')) {
+    if (has('area_max')) {
+        // local optimization: the links of the selected areas + transition band (the only ones that change)
+        traces.push(line(col('area_max'), 'Area max', { line: { width: 1.5 } }));
+        traces.push(line(col('area_p95'), 'Area: 95% of links below', { line: { width: 1.5 } }));
+        traces.push(line(col('grid_max'), 'Whole grid max', { line: { width: 1.5 } }));
+        traces.push(line(col('best_area_max'), 'Best so far (area max)', { line: { width: 3, dash: 'dot', color: 'black' },
+            customdata: data.map(d => d.best_grid_max),
+            hovertemplate: 'Best area max %{y:.4f}<br>whole grid max %{customdata:.4f}<extra></extra>' }));
+    } else if (has('interior_max')) {
         // each trial: where its worst link is (inner grid or along the boundary) and how good most links are
         traces.push(line(col('interior_max'), 'Inner max', { line: { width: 1.5 } }));
         traces.push(line(col('boundary_max'), 'Boundary max', { line: { width: 1.5 } }));

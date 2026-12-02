@@ -202,6 +202,7 @@ async def grid_creator(request: Request, user=Depends(functions.basic_auth)):
         except grid_functions.GridError as e:
             return JSONResponse({"status": "error", "message": str(e)})
         project_cache['grid_uds'], project_cache['mk'], project_cache['mk_crs'] = grid_uds, mk, mk_crs
+        project_cache.pop('local_undo', None)          # a new grid: nothing to undo any more
         return JSONResponse({'status': 'ok', 'content': content})
     except Exception as e: functions.error('/grid_creator', e)
 
@@ -271,7 +272,7 @@ def grid_fix_small_links(request: Request, body: dict = Depends(functions.json_b
 async def check_grid_optimization(request: Request, user=Depends(functions.basic_auth)):
     body = await request.json()
     project_name, _ = functions.project_definer(body.get('projectName'), user)
-    process_key = f"{project_name}:grid_optimization"
+    process_key = _process_key(project_name, body)
     info = processes.get(process_key)
     if not info: 
         return JSONResponse({"status": "not_started", "progress": 0, "message": 'No optimization running.', "his": []})
@@ -305,6 +306,9 @@ async def start_grid_optimization(request: Request, user=Depends(functions.basic
         lock = redis.lock(process_key, timeout=1000, blocking_timeout=10)
         async with lock:
             info = processes.get(process_key)
+            local = processes.get(f"{project_name}:grid_local_optimization")
+            if local and local["status"] in ("running", "finalizing"):
+                return JSONResponse({"status": "error", "message": "A local optimization is running. Wait until it finishes."})
             if info and info["status"] == "running":               # already running: report progress
                 return JSONResponse({
                     "status": info["status"], "progress": info["progress"],
@@ -353,11 +357,79 @@ async def start_grid_optimization(request: Request, user=Depends(functions.basic
         return JSONResponse({"status": "ok", "message": f"Grid optimization started."})
     except Exception as e: functions.error('/start_grid_optimization', e)
 
+def _process_key(project_name: str, body: dict) -> str:
+    """{local: true} -> the local optimization of the project, otherwise the optimization of the whole grid."""
+    return f"{project_name}:grid_local_optimization" if body.get('local') else f"{project_name}:grid_optimization"
+
+# Local optimization: only the nodes inside the selected areas move
+@router.post("/grid_worst_links")
+def grid_worst_links(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
+    try:
+        project_name, _ = functions.project_definer(body.get('projectName'), user)
+        project_cache = request.app.state.project_cache.get(project_name) or {}
+        mk = project_cache.get('mk')
+        if mk is None:
+            return JSONResponse({"status": "error", "message": "No grid in memory. Generate or optimize a grid first."})
+        try: count = min(max(int(body.get('count') or 10), 1), 100)
+        except (TypeError, ValueError): count = 10
+        links = grid_functions.worst_links(mk, project_cache.get('mk_crs', "EPSG:4326"), count)
+        return JSONResponse({'status': 'ok', 'content': links})
+    except Exception as e: functions.error('/grid_worst_links', e)
+
+@router.post("/start_local_optimization")
+async def start_local_optimization(request: Request, user=Depends(functions.basic_auth)):
+    try:
+        body = await request.json()
+        project_name, _ = functions.project_definer(body.get('projectName'), user)
+        project_cache = request.app.state.project_cache.get(project_name)
+        if not isinstance(project_cache, dict) or project_cache.get('mk') is None:
+            return JSONResponse({"status": "error", "message": "No grid in memory. Generate or optimize a grid first."})
+        areas = body.get('areas') or []
+        if not isinstance(areas, list) or not areas:
+            return JSONResponse({"status": "error", "message": "Select at least one area on the grid."})
+        try: iterations = int(body.get('iterations'))
+        except (TypeError, ValueError): iterations = 0
+        if not 1 <= iterations <= 2000:
+            return JSONResponse({"status": "error", "message": 'Iterations must be a whole number between 1 and 2000.'})
+        try: band_cells = float(body.get('bandCells', 1))
+        except (TypeError, ValueError): band_cells = -1
+        if not 0 <= band_cells <= 5:
+            return JSONResponse({"status": "error", "message": 'Transition band must be between 0 and 5 cells.'})
+        process_key = f"{project_name}:grid_local_optimization"
+        lock = request.app.state.redis.lock(process_key, timeout=1000, blocking_timeout=10)
+        async with lock:
+            for key in (process_key, f"{project_name}:grid_optimization"):
+                info = processes.get(key)
+                if info and info["status"] in ("running", "finalizing"):
+                    return JSONResponse({"status": "error", "message": "An optimization is already running for this project."})
+            space = {"outer_iterations": [1, 10], "boundary_iterations": [1, 50],
+                "inner_iterations": [1, 50], "smoothing_factor": [0, 1]}
+            processes[process_key] = {"status": "running", "progress": 0.0, "history": [], "grid": None,
+                "message": 'Preparing the local optimization ...', "stop": False, "before": {"zone": {}, "grid": {}}}
+            threading.Thread(target=grid_functions.run_local_optimization, name=f"grid-local:{process_key}", daemon=True,
+                args=(processes, process_key, iterations, areas, band_cells, space, project_cache)
+            ).start()
+        return JSONResponse({"status": "ok", "message": "Local optimization started."})
+    except Exception as e: functions.error('/start_local_optimization', e)
+
+@router.post("/undo_local_optimization")
+def undo_local_optimization(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
+    try:
+        project_name, _ = functions.project_definer(body.get('projectName'), user)
+        project_cache = request.app.state.project_cache.get(project_name) or {}
+        if (processes.get(f"{project_name}:grid_local_optimization") or {}).get("status") in ("running", "finalizing"):
+            return JSONResponse({"status": "error", "message": "Wait until the local optimization finishes."})
+        try: content = grid_functions.undo_local_optimization(project_cache)
+        except grid_functions.GridError as e: return JSONResponse({"status": "error", "message": str(e)})
+        return JSONResponse({'status': 'ok', 'content': content,
+            'message': 'The grid from before the last local optimization is back.'})
+    except Exception as e: functions.error('/undo_local_optimization', e)
+
 @router.post("/stop_grid_optimization")
 def stop_grid_optimization(user=Depends(functions.basic_auth), body: dict = Depends(functions.json_body)):
     try:
         project_name, _ = functions.project_definer(body.get('projectName'), user)
-        info = processes.get(f"{project_name}:grid_optimization")
+        info = processes.get(_process_key(project_name, body))
         if not info:
             return JSONResponse({"status": "error", "message": "No optimization running."})
         if info["status"] == "running":
@@ -440,7 +512,7 @@ def grid_saver(request: Request, body: dict = Depends(functions.json_body), user
         y_array = points['lat'].to_numpy(dtype=float)
         z_array = points[depth_col].to_numpy(dtype=float)
         depth = functions.interpolation_Z(nodes, x_array, y_array, z_array, geo_type='point')
-        depth = np.asarray(depth, dtype=np.float64)
+        depth, flipped = grid_functions.to_bed_level(depth)   # positive depths -> negative bed levels
         grid_uds['mesh2d_node_z'] = (("mesh2d_nNodes",), da.from_array(depth))
         with tempfile.NamedTemporaryFile(suffix='_net.nc', delete=False) as temp_file:
             temp_path = temp_file.name
@@ -452,7 +524,9 @@ def grid_saver(request: Request, body: dict = Depends(functions.json_body), user
                         yield chunk
             finally:
                 if os.path.exists(temp_path): os.remove(temp_path)
-        return StreamingResponse(file_iterator(), media_type="application/x-netcdf")
+        return StreamingResponse(file_iterator(), media_type="application/x-netcdf",
+            headers={"X-Depth-Flipped": "1" if flipped else "0"}
+        )
     except Exception as e:
         if temp_path and os.path.exists(temp_path):
             os.remove(temp_path)

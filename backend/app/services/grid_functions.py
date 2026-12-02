@@ -152,6 +152,17 @@ def build_triangular_mesh(x, y, scale=None, timeout=120) -> MeshKernel:
         raise GridError("MeshKernel produced an empty grid. Use a smaller scale factor or check the polygon.")
     return mk
 
+def to_bed_level(z) -> tuple[np.ndarray, bool]:
+    """D-Flow FM reads mesh2d_node_z as BED LEVEL (z positive upward): a 100 m deep point must be -100.
+    Depths given as positive numbers (0 ... 100) are flipped to bed levels (0 ... -100).
+    Returns (bed level, flipped?)."""
+    z = np.asarray(z, dtype=np.float64)
+    valid = np.isfinite(z) & (z != constants.FILL_DBL)
+    if valid.any() and np.nanmedian(z[valid]) > 0:
+        z = z.copy(); z[valid] = -z[valid]
+        return z, True
+    return z, False
+
 def netCDF_creator(mk: MeshKernel, depth: gpd.GeoDataFrame | None = None):
     mesh = mk.mesh2d_get()
     node_x, node_y = mesh.node_x, mesh.node_y
@@ -163,6 +174,7 @@ def netCDF_creator(mk: MeshKernel, depth: gpd.GeoDataFrame | None = None):
             temp_grid, np.asarray(depth["geometry"].x), np.asarray(depth["geometry"].y),
             np.asarray(depth["depth"].values, dtype=float), n_neighbors=2, geo_type='point',
         )
+        node_z, _ = to_bed_level(node_z)
     else: crs_str, node_z = "EPSG:4326", np.zeros(len(node_x))
     # Convert to Ugrid
     grid_uds = meshkernel_to_Ugrid(mk, crs_str)
@@ -436,6 +448,7 @@ def run_grid_optimization(processes: dict, key: str, iterations: int, polygon:Ge
             info["grid"], info["best_params"] = None, best_params
             return
         project_cache["mk"], project_cache["mk_crs"] = mk, utm_crs
+        project_cache.pop("local_undo", None)          # a new grid: nothing to undo any more
         info["final_stats"] = ortho_stats(mk)   # the grid that is shown (after small-link removal)
         # The optimization works in metres (UTM); the grid that is shown / saved / interpolated is in lon/lat
         # (netCDF_creator labels it EPSG:4326, so it must really be lon/lat – before, it held UTM metres)
@@ -450,6 +463,224 @@ def run_grid_optimization(processes: dict, key: str, iterations: int, polygon:Ge
     except Exception as e:
         if info:
             info["status"], info["message"] = "failed", f"Internal Error: {e}"
+
+# Local optimization: only the nodes inside the selected areas + a transition band around them move;
+# every node outside the band keeps its position and every link outside the band stays as it is
+def _copy_kernel(mesh: Mesh2d) -> MeshKernel:
+    k = MeshKernel()
+    k.mesh2d_set(Mesh2d(np.array(mesh.node_x, dtype=np.float64), np.array(mesh.node_y, dtype=np.float64),
+        np.array(mesh.edge_nodes, dtype=np.int32)))
+    return k
+
+def _rings_to_geometry(polys) -> GeometryList:
+    """Shapely polygons -> one GeometryList (rings separated by -999) for MeshKernel."""
+    xs, ys = [], []
+    for poly in polys:
+        x, y = np.asarray(poly.exterior.coords.xy[0], dtype=np.float64), np.asarray(poly.exterior.coords.xy[1], dtype=np.float64)
+        if xs: xs.append(np.array([-999.0])); ys.append(np.array([-999.0]))
+        xs.append(x); ys.append(y)
+    return GeometryList(np.concatenate(xs), np.concatenate(ys))
+
+def _median_link_length(mesh, polygon) -> float:
+    """Median length of the links inside `polygon` (shapely, grid CRS): the cell size there."""
+    from shapely import contains_xy
+    en = np.asarray(mesh.edge_nodes, dtype=np.int64).reshape(-1, 2)
+    length = np.hypot(mesh.node_x[en[:, 0]] - mesh.node_x[en[:, 1]], mesh.node_y[en[:, 0]] - mesh.node_y[en[:, 1]])
+    inside = contains_xy(polygon, np.asarray(mesh.edge_x), np.asarray(mesh.edge_y))
+    return float(np.median(length[inside] if inside.any() else length))
+
+def local_selection(mesh, areas: list, crs: str, band_cells: float = 1.0) -> dict:
+    """Areas drawn on the map ([[ [lat, lon], ... ], ...]) -> the selection of the local optimization (grid CRS):
+    'core' = the areas, 'movable' = the areas + a transition band of `band_cells` cells around them
+    (the nodes there may move so the optimized area joins the rest of the grid smoothly)."""
+    from shapely.ops import unary_union
+    from shapely.geometry import MultiPolygon as MP
+    tr = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
+    polys = []
+    for ring in areas or []:
+        pts = np.asarray(ring, dtype=np.float64)
+        if pts.ndim != 2 or pts.shape[0] < 3 or pts.shape[1] != 2: continue
+        x, y = tr.transform(pts[:, 1], pts[:, 0])
+        poly = Polygon(np.column_stack([x, y])).buffer(0)
+        if not poly.is_empty and poly.area > 0: polys.append(poly)
+    if not polys: raise GridError("Select at least one valid area (3 or more vertices).")
+    core = unary_union(polys)
+    band = max(0.0, float(band_cells)) * _median_link_length(mesh, core)
+    movable = core.buffer(band) if band > 0 else core
+    parts = lambda g: list(g.geoms) if isinstance(g, MP) else [g]
+    return {"core": core, "movable": movable, "band_m": round(band, 1),
+        "core_geom": _rings_to_geometry(parts(core)), "movable_geom": _rings_to_geometry(parts(movable))}
+
+def _node_mask(mesh, polygon) -> np.ndarray:
+    from shapely import contains_xy
+    return contains_xy(polygon, np.asarray(mesh.node_x), np.asarray(mesh.node_y))
+
+def region_stats(mk: MeshKernel, polygon) -> dict:
+    """Orthogonality of the links with at least one node inside `polygon` (shapely, grid CRS): n, max, mean, p95."""
+    mesh = mk.mesh2d_get()
+    orth = np.asarray(mk.mesh2d_get_orthogonality().values, dtype=np.float64)
+    en = np.asarray(mesh.edge_nodes, dtype=np.int64).reshape(-1, 2)
+    mask = _node_mask(mesh, polygon)[en].any(axis=1)
+    if mask.size != orth.size: return {"n": 0}
+    o = orth[mask & (orth != -999)]
+    if not o.size: return {"n": 0}
+    r4 = lambda v: round(float(v), 4)
+    return {"n": int(o.size), "max": r4(o.max()), "mean": r4(o.mean()), "p95": r4(np.percentile(o, 95))}
+
+def _fixed_edges(mesh, movable) -> set:
+    """Links with both nodes outside the movable zone, as rounded coordinate pairs (independent of node numbering)."""
+    en = np.asarray(mesh.edge_nodes, dtype=np.int64).reshape(-1, 2)
+    out = ~_node_mask(mesh, movable)
+    keep = en[out[en].all(axis=1)]
+    x, y = np.round(np.asarray(mesh.node_x), 6), np.round(np.asarray(mesh.node_y), 6)
+    a, b = list(zip(x[keep[:, 0]], y[keep[:, 0]])), list(zip(x[keep[:, 1]], y[keep[:, 1]]))
+    return {(p, q) if p <= q else (q, p) for p, q in zip(a, b)}
+
+def worst_links(mk: MeshKernel, crs: str, count: int = 10, rings: float = 3.0) -> list:
+    """The `count` links with the largest orthogonality, each with a suggested area: a circle around the link with
+    a radius of `rings` times the local link length (enough cells for the nodes to move). Coordinates in lat/lon."""
+    k, crs_m = to_metric_kernel(mk, crs)
+    mesh = k.mesh2d_get()
+    orth = np.asarray(k.mesh2d_get_orthogonality().values, dtype=np.float64)
+    en = np.asarray(mesh.edge_nodes, dtype=np.int64).reshape(-1, 2)
+    length = np.hypot(mesh.node_x[en[:, 0]] - mesh.node_x[en[:, 1]], mesh.node_y[en[:, 0]] - mesh.node_y[en[:, 1]])
+    valid = np.flatnonzero(orth != -999)
+    if not valid.size: return []
+    order = valid[np.argsort(orth[valid])[::-1][:max(1, int(count))]]
+    tr = Transformer.from_crs(crs_m, "EPSG:4326", always_xy=True)
+    angle = np.linspace(0, 2 * np.pi, 25)
+    out = []
+    for i in order:
+        cx, cy = float(mesh.edge_x[i]), float(mesh.edge_y[i])
+        near = np.hypot(mesh.edge_x - cx, mesh.edge_y - cy) < 2 * length[i]       # local cell size around the link
+        radius = float(rings * np.median(length[near])) if near.any() else float(rings * length[i])
+        lon, lat = tr.transform(cx + radius * np.cos(angle), cy + radius * np.sin(angle))
+        clon, clat = tr.transform(cx, cy)
+        out.append({"lat": float(clat), "lon": float(clon), "orth": round(float(orth[i]), 4), "radius": round(radius, 1),
+            "area": [[float(a), float(b)] for a, b in zip(lat, lon)]})
+    return out
+
+def local_kernel(base_mesh: Mesh2d, sel: dict, land: GeometryList, flip: bool,
+    params: OrthogonalizationParameters, fixed: set) -> MeshKernel:
+    """Orthogonalize (and optionally flip edges) inside the movable zone only. Small flow links are removed only
+    when that does not touch the grid outside the zone. ValueError if anything outside the zone changed."""
+    mk = _copy_kernel(base_mesh)
+    if flip: mk.mesh2d_flip_edges(True, False, sel["movable_geom"], land)
+    mk.mesh2d_compute_orthogonalization(
+        project_to_land_boundary_option=ProjectToLandBoundaryOption.DO_NOT_PROJECT_TO_LANDBOUNDARY,
+        orthogonalization_parameters=params, land_boundaries=land, selecting_polygon=sel["movable_geom"])
+    if not fixed <= _fixed_edges(mk.mesh2d_get(), sel["movable"]):
+        raise ValueError("The grid outside the selected zone was changed.")
+    trial = _copy_kernel(mk.mesh2d_get())
+    try:
+        remove_small_flow_edges(trial)
+        if fixed <= _fixed_edges(trial.mesh2d_get(), sel["movable"]): mk = trial   # only small links inside the zone
+    except GridError: pass
+    return mk
+
+def local_objective(trial: optuna.trial.Trial, base_mesh: Mesh2d, sel: dict, land: GeometryList, fixed: set,
+    space: dict, stop_checker=None):
+    """One trial. Minimizes the largest orthogonality of the links in the movable zone (areas + transition band);
+    the links outside it do not change."""
+    if stop_checker and stop_checker():
+        trial.study.stop()
+        raise optuna.TrialPruned("Stopped by user before execution.")
+    try:
+        flip = trial.suggest_categorical("flip_edges", [False, True])
+        params = OrthogonalizationParameters(
+            outer_iterations=trial.suggest_int("outer_iterations", *space["outer_iterations"]),
+            boundary_iterations=trial.suggest_int("boundary_iterations", *space["boundary_iterations"]),
+            inner_iterations=trial.suggest_int("inner_iterations", *space["inner_iterations"]),
+            orthogonalization_to_smoothing_factor=trial.suggest_float("smoothing_factor", *space["smoothing_factor"]))
+        mk = local_kernel(base_mesh, sel, land, flip, params, fixed)
+        zone, core, stats = region_stats(mk, sel["movable"]), region_stats(mk, sel["core"]), ortho_stats(mk)
+        if not zone.get("n"):
+            trial.set_user_attr("stats", None)
+            return 1e6
+        trial.set_user_attr("stats", {**stats, "zone": zone, "core": core})
+        if stop_checker and stop_checker(): trial.study.stop()
+        if zone["max"] == 0: trial.study.stop()
+        return zone["max"]
+    except optuna.TrialPruned: raise
+    except BaseException:
+        trial.set_user_attr("stats", None)
+        return 1e6
+
+def local_callback(study: optuna.study.Study, trial: optuna.trial.FrozenTrial, info: dict, n: int):
+    iteration = trial.number + 1
+    progress = round(iteration / n * 100, 2)
+    stats = trial.user_attrs.get("stats") or {}
+    try: best = study.best_trial.user_attrs.get("stats") or {}
+    except ValueError: best = {}
+    zone, b_zone = stats.get("zone") or {}, best.get("zone") or {}
+    fmt = lambda v: "-" if v is None else f"{v:.4f}"
+    info["progress"] = progress
+    info["message"] = (f"Completed: {progress:.1f}% ({iteration}/{n}) - Current: area max {fmt(zone.get('max'))} "
+        f"[Best: area max {fmt(b_zone.get('max'))} (whole grid {fmt(best.get('max'))})"
+        f" - before: area max {fmt(info['before']['zone'].get('max'))}]")
+    info["history"].append({"iteration": iteration,
+        "area_max": zone.get("max"), "area_p95": zone.get("p95"), "grid_max": stats.get("max"),
+        "best_area_max": b_zone.get("max"), "best_grid_max": best.get("max")})
+    if info.get("stop"): study.stop()
+
+def run_local_optimization(processes: dict, key: str, iterations: int, areas: list, band_cells: float,
+    space: dict, project_cache: dict) -> None:
+    """Optimize the selected areas (+ transition band) of the grid in memory. The result is kept only when the
+    largest orthogonality in the zone goes down; the previous grid is kept for Undo."""
+    info = processes[key]
+    try:
+        def stop_checker():
+            current = processes.get(key)
+            return current.get("stop", False) if current else True
+        mk_old, crs = to_metric_kernel(project_cache["mk"], project_cache.get("mk_crs", "EPSG:4326"))
+        base_mesh = mk_old.mesh2d_get()
+        sel = local_selection(base_mesh, areas, crs, band_cells)
+        before = {"zone": region_stats(mk_old, sel["movable"]), "grid": ortho_stats(mk_old)}
+        if not before["zone"].get("n"):
+            info["status"], info["message"] = "failed", "The selected areas contain no grid nodes. Draw them over the grid."
+            return
+        info["before"] = before
+        land, fixed = mk_old.mesh2d_get_mesh_boundaries_as_polygons(), _fixed_edges(base_mesh, sel["movable"])
+        study = optuna.create_study(sampler=optuna.samplers.TPESampler(seed=42), direction="minimize")
+        study.optimize(partial(local_objective, base_mesh=base_mesh, sel=sel, land=land, fixed=fixed, space=space,
+            stop_checker=stop_checker), n_trials=iterations, callbacks=[partial(local_callback, info=info, n=iterations)])
+        completed = [t for t in study.trials if t.state == optuna.trial.TrialState.COMPLETE and t.value < 1e6]
+        if not completed:
+            info["status"] = "stopped" if info.get("stop") else "failed"
+            info["message"], info["grid"] = "No valid trial completed. The grid was not changed.", None
+            return
+        best = study.best_trial
+        if best.value >= before["zone"]["max"]:
+            info["status"], info["grid"] = "finished", None
+            info["message"] = (f"Completed {len(completed)} trials - no improvement: area max stays "
+                f"{before['zone']['max']:.4f}. The grid was not changed.")
+            return
+        info["status"], info["message"] = "finalizing", "Generating final grid..."
+        p = best.params
+        mk = local_kernel(base_mesh, sel, land, p["flip_edges"], OrthogonalizationParameters(
+            outer_iterations=p["outer_iterations"], boundary_iterations=p["boundary_iterations"],
+            inner_iterations=p["inner_iterations"], orthogonalization_to_smoothing_factor=p["smoothing_factor"]), fixed)
+        grid_uds = ugrid_to_wgs84(netCDF_creator(mk), crs)
+        project_cache["local_undo"] = {"mk": project_cache["mk"], "mk_crs": project_cache.get("mk_crs"),
+            "grid_uds": project_cache.get("grid_uds")}                       # one step back (Undo)
+        project_cache["mk"], project_cache["mk_crs"], project_cache["grid_uds"] = mk, crs, grid_uds
+        after = {"zone": region_stats(mk, sel["movable"]), "grid": ortho_stats(mk)}
+        info["final_stats"], info["grid"] = after["grid"], grid_content(grid_uds)
+        info["status"] = "finished"
+        info["message"] = (f"Completed {len(completed)} trials - area max (incl. {sel['band_m']} m transition band) "
+            f"{before['zone']['max']:.4f} -> {after['zone']['max']:.4f}, whole grid max {before['grid']['max']:.4f} -> "
+            f"{after['grid']['max']:.4f}. The grid outside the areas is unchanged. Interpolate the depth again before saving.")
+    except GridError as e:
+        info["status"], info["message"] = "failed", str(e)
+    except Exception as e:
+        if info: info["status"], info["message"] = "failed", f"Internal Error: {e}"
+
+def undo_local_optimization(project_cache: dict) -> dict:
+    """Put back the grid from before the last local optimization."""
+    prev = project_cache.pop("local_undo", None)
+    if not prev: raise GridError("Nothing to undo.")
+    project_cache["mk"], project_cache["mk_crs"], project_cache["grid_uds"] = prev["mk"], prev["mk_crs"], prev["grid_uds"]
+    return grid_content(prev["grid_uds"])
 
 def mk_from_params(params, polygon, base_meshes=None):
     mk = _start_kernel(params['mode'], params.get('level'), polygon, base_meshes)
@@ -535,8 +766,8 @@ def write_dflowfm_net(path, node_x, node_y, node_z, face_nodes, spherical=True, 
             v = d.createVariable(name, dtype, dims, fill_value=fill)
             v.setncatts(attrs); v[:] = data
             return v
-        var("mesh2d_node_x", "f8", ("mesh2d_nNodes",), node_x, units=xunit, standard_name=xstd, long_name="x-coordinate of mesh nodes")
-        var("mesh2d_node_y", "f8", ("mesh2d_nNodes",), node_y, units=yunit, standard_name=ystd, long_name="y-coordinate of mesh nodes")
+        var("mesh2d_node_x", "f8", ("mesh2d_nNodes",), node_x, units=xunit, standard_name=xstd, long_name="x-coordinate of mesh nodes", grid_mapping=crs_name)
+        var("mesh2d_node_y", "f8", ("mesh2d_nNodes",), node_y, units=yunit, standard_name=ystd, long_name="y-coordinate of mesh nodes", grid_mapping=crs_name)
         var("mesh2d_node_z", "f8", ("mesh2d_nNodes",), np.where(np.isfinite(node_z), node_z, constants.FILL_DBL), constants.FILL_DBL,
             mesh="mesh2d", location="node", coordinates="mesh2d_node_x mesh2d_node_y", standard_name="altitude",
             long_name="z-coordinate of mesh nodes", units="m", grid_mapping=crs_name)
@@ -668,6 +899,7 @@ def fix_cached_grid_small_links(project_cache: dict) -> dict:
     left = k.mesh2d_get_small_flow_edge_centers(constants.DFM_SMALL_LINK_THRESHOLD).x_coordinates.size
     grid_uds = ugrid_to_wgs84(netCDF_creator(k), crs_m)
     project_cache['mk'], project_cache['mk_crs'], project_cache['grid_uds'] = k, crs_m, grid_uds
+    project_cache.pop('local_undo', None)          # Undo would bring the removed small links back
     return {"small_links": int(n_links), "removed_cells": int(removed), "left": int(left), "content": grid_content(grid_uds)}
 
 def fix_net_file_small_flow_links(path: str, threshold: float = constants.SMALL_FLOW_EDGE_THRESHOLD) -> dict:
