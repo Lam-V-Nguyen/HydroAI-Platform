@@ -150,14 +150,9 @@ def select_project(request: Request, body: dict = Depends(functions.json_body), 
             project = [p.replace('.json', '') for p in project if os.path.exists(os.path.normpath(os.path.join(scenario_dir, p)))]
             data = sorted(project)
         elif key == 'getLakes':
-            project_dir = os.path.normpath(os.path.join(project_dir, 'lakes'))
-            lake_path = os.path.normpath(os.path.join(project_dir, 'lakes.json'))
-            if not os.path.exists(lake_path):
-                lakes_dir = os.path.normpath(os.path.join(PROJECT_ROOT, project_name, "lakes"))
-                os.makedirs(lakes_dir, exist_ok=True)
-                project_cache = request.app.state.project_cache.setdefault(project_name, {})
-                grid_functions.lake_generation(lakes_dir, project_cache)
-            with open(lake_path, 'r') as f: lakes = json.load(f)
+            project_cache = request.app.state.project_cache.setdefault(project_name, {})
+            lake_path, _ = grid_functions.lake_generation(project_cache)
+            with open(lake_path, 'r', encoding='utf-8') as f: lakes = json.load(f)
             data = sorted(lakes.keys())
         return JSONResponse({"content": data})
     except Exception as e: functions.error('/select_project', e)

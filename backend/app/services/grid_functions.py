@@ -1,14 +1,12 @@
 import os, pickle, warnings, optuna, json, netCDF4, threading
-from pyproj import Transformer
+from pyproj import Transformer, CRS
 from scipy.spatial import KDTree
 from config import SOURCE_BACKEND, DATA_DIR
-import geopandas as gpd, numpy as np
-import xarray as xr, dask.array as da
+import geopandas as gpd, numpy as np, xarray as xr, dask.array as da
 from shapely.geometry import Polygon, MultiPolygon
 from meshkernel import MeshKernel, GeometryList, \
     OrthogonalizationParameters, ProjectToLandBoundaryOption, Mesh2d
 from services import functions, constants
-from pyproj import CRS
 from functools import partial
 import multiprocessing as mp, queue, time
 warnings.filterwarnings("ignore")
@@ -17,6 +15,9 @@ optuna.logging.set_verbosity(optuna.logging.ERROR)
 # One shared, read-only copy of the national lake / depth database for the whole server
 _LAKE_CACHE: dict = {}
 _LAKE_LOCK = threading.Lock()
+LAKE_CACHE_DIR = os.path.join(DATA_DIR, "lakes_cache")
+LAKES_JSON = os.path.join(LAKE_CACHE_DIR, "lakes.json")              # {municipality: [lake names]}
+LAKES_NAME_JSON = os.path.join(LAKE_CACHE_DIR, "lakes_name.json")    # unique lake names
 
 class GridError(ValueError):
     """Grid error"""
@@ -24,29 +25,31 @@ class GridError(ValueError):
 def shared_lake_db():
     with _LAKE_LOCK:
         if "lake_db" not in _LAKE_CACHE:
-            cache_dir = os.path.join(DATA_DIR, "lakes_cache")
-            os.makedirs(cache_dir, exist_ok=True)
-            lake_pkl, depth_pkl = os.path.join(cache_dir, "lakes.pkl"), os.path.join(cache_dir, "depth.pkl")
+            os.makedirs(LAKE_CACHE_DIR, exist_ok=True)
+            lake_pkl, depth_pkl = os.path.join(LAKE_CACHE_DIR, "lakes.pkl"), os.path.join(LAKE_CACHE_DIR, "depth.pkl")
             if not os.path.exists(lake_pkl): initLakes(lake_path=lake_pkl)
             if not os.path.exists(depth_pkl): initLakes(depth_path=depth_pkl)
             with open(lake_pkl, "rb") as f: _LAKE_CACHE["lake_db"] = pickle.load(f)
             with open(depth_pkl, "rb") as f: _LAKE_CACHE["depth_db"] = pickle.load(f)
         return _LAKE_CACHE["lake_db"], _LAKE_CACHE["depth_db"]
 
-def lake_generation(folder, project_cache):
-    lake_json_path = os.path.normpath(os.path.join(folder, 'lakes.json'))
-    lake_name_path = os.path.normpath(os.path.join(folder, 'lakes_name.json'))
+def _write_json_atomic(path: str, data) -> None:
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f: json.dump(data, f)
+    os.replace(tmp, path)
+
+def lake_generation(project_cache: dict | None = None) -> tuple[str, str]:
+    """Load the shared lake database (into project_cache by reference) and make sure the two JSON lists exist.
+    Returns (lakes.json, lakes_name.json) – shared by all projects, nothing is written into the project."""
     lake_db, depth_db = shared_lake_db()
-    project_cache['lake_db'], project_cache['depth_db'] = lake_db, depth_db      # references, not copies
-    with functions.path_lock(folder):                     # concurrent first calls must not write the same file
-        if not os.path.exists(lake_json_path):
-            result = lake_db.groupby("region")["name"].apply(list).to_dict()
-            with open(lake_json_path, 'w', encoding='utf-8') as f:
-                json.dump(result, f)
-        if not os.path.exists(lake_name_path):
-            data = np.unique(lake_db['name'].values).tolist()
-            with open(lake_name_path, 'w', encoding='utf-8') as f:
-                json.dump(data, f)
+    if project_cache is not None:
+        project_cache['lake_db'], project_cache['depth_db'] = lake_db, depth_db      # references, not copies
+    with functions.path_lock(LAKE_CACHE_DIR):
+        if not os.path.exists(LAKES_JSON):
+            _write_json_atomic(LAKES_JSON, lake_db.groupby("region")["name"].apply(list).to_dict())
+        if not os.path.exists(LAKES_NAME_JSON):
+            _write_json_atomic(LAKES_NAME_JSON, np.unique(lake_db['name'].values).tolist())
+    return LAKES_JSON, LAKES_NAME_JSON
 
 def initLakes(lake_path=None, depth_path=None):
     # Load lake database
@@ -115,8 +118,7 @@ def _mesh_worker(x, y, scale, q):
         if scale is None: mk.mesh2d_make_triangular_mesh_from_polygon(poly)
         else: mk.mesh2d_make_triangular_mesh_from_polygon(poly, scale_factor=float(scale))
         q.put(("ok", mk.mesh2d_get()))
-    except BaseException as e:
-        q.put(("error", str(e)))
+    except BaseException as e: q.put(("error", str(e)))
 
 def _friendly(msg: str) -> str:
     for key, text in constants.FRIENDLY.items():
@@ -132,10 +134,14 @@ def build_triangular_mesh(x, y, scale=None, timeout=120) -> MeshKernel:
             try: result = q.get(timeout=0.5)
             except queue.Empty:
                 if not p.is_alive():
-                    raise GridError(f"Mesh generation crashed (exit code {p.exitcode}).\nCheck the polygon or try a bigger value of 'Level'.")
+                    raise GridError(
+                        f"Mesh generation crashed (exit code {p.exitcode})."
+                        "\nCheck the polygon or try a bigger value of 'Level'."
+                        )
                 if time.monotonic() > deadline:
-                    raise GridError(f"Mesh generation did not finish within {timeout} s. "
-                        "Use a larger scale factor or fewer vertexes.")
+                    raise GridError(f"Mesh generation did not finish within {timeout} s."
+                        "\nUse a larger scale factor or fewer vertexes."
+                    )
     finally:
         if p.is_alive(): p.terminate()
         p.join(5)
@@ -157,8 +163,7 @@ def netCDF_creator(mk: MeshKernel, depth: gpd.GeoDataFrame | None = None):
             temp_grid, np.asarray(depth["geometry"].x), np.asarray(depth["geometry"].y),
             np.asarray(depth["depth"].values, dtype=float), n_neighbors=2, geo_type='point',
         )
-    else:
-        crs_str, node_z = "EPSG:4326", np.zeros(len(node_x))
+    else: crs_str, node_z = "EPSG:4326", np.zeros(len(node_x))
     # Convert to Ugrid
     grid_uds = meshkernel_to_Ugrid(mk, crs_str)
     grid_uds['mesh2d_node_z'] = (("mesh2d_nNodes",), da.from_array(np.asarray(node_z, dtype=np.float64)))
@@ -250,8 +255,7 @@ def meshkernel_to_Ugrid(mk: MeshKernel, crs: str):
             nodes = face_nodes_flat[offset[fidx]:offset[fidx] + n]
             for i in range(n):
                 n1, n2 = nodes[i], nodes[(i + 1) % n]
-                key = tuple(sorted((n1, n2)))
-                eidx = edge_dict.get(key)
+                key = tuple(sorted((n1, n2))); eidx = edge_dict.get(key)
                 if eidx is None: continue
                 if edge_faces[eidx, 0] == -1: edge_faces[eidx, 0] = fidx
                 elif edge_faces[eidx, 1] == -1: edge_faces[eidx, 1] = fidx
@@ -315,10 +319,8 @@ def _start_kernel(mode, level, polygon, base_meshes=None) -> MeshKernel:
     else: mk.mesh2d_make_triangular_mesh_from_polygon(polygon, scale_factor=float(level))
     return mk
 
-def objective_function(trial: optuna.trial.Trial, polygon, space, stop_checker=None, base_meshes=None,
-    target: float = constants.ORTHO_DEFAULT_TARGET, boundary_target: float = constants.ORTHO_DEFAULT_BOUNDARY):
-    """Minimizes the worst (max orthogonality / limit) of the inner grid and the boundary band;
-    the study stops once both meet their limit (score <= 1)."""
+def objective_function(trial: optuna.trial.Trial, polygon, space, stop_checker=None, base_meshes=None):
+    """Minimizes the largest orthogonality of the whole grid (0 = perfect)."""
     if stop_checker and stop_checker():
         trial.study.stop()
         raise optuna.TrialPruned("Stopped by user before execution.")
@@ -351,15 +353,14 @@ def objective_function(trial: optuna.trial.Trial, polygon, space, stop_checker=N
         )
         # Score the grid the user will get: the final grid has its small flow links removed (D-Flow FM stops on
         # them), and merging those cells changes the orthogonality around them -> remove them here too
-        remove_small_flow_edges(mk)
-        stats = ortho_stats(mk, target, boundary_target)
+        remove_small_flow_edges(mk); stats = ortho_stats(mk)
         if not stats.get("n"):
             trial.set_user_attr("stats", None)
             return 1e6
         trial.set_user_attr("stats", stats)
         if stop_checker and stop_checker(): trial.study.stop()
-        if stats["ok"]: trial.study.stop()                      # both limits met: no need for more trials
-        return stats["score"]
+        if stats["max"] == 0: trial.study.stop()                # perfectly orthogonal: nothing left to improve
+        return stats["max"]
     except optuna.TrialPruned: raise
     except BaseException: 
         trial.set_user_attr("stats", None)
@@ -368,33 +369,32 @@ def objective_function(trial: optuna.trial.Trial, polygon, space, stop_checker=N
 def optuna_callback(study: optuna.study.Study, trial: optuna.trial.FrozenTrial, info: dict, n: int):
     iteration = trial.number + 1
     progress = round(iteration / n * 100, 2)
-    current_ortho = trial.value if trial.value is not None else float('inf')
     stats = trial.user_attrs.get("stats") or {}
     try:
-        best_trial = study.best_trial; best_ortho = best_trial.value
+        best_trial = study.best_trial
+        best_stats = best_trial.user_attrs.get("stats") or {}  # orthogonality of the best grid so far
         best_type = best_trial.params.get("mode", "")
         best_level = best_trial.params.get("level")          # None when the best trial used auto mode
     except ValueError:
-        best_ortho, best_type, best_level = current_ortho, "", None
-    level_txt = f"{best_level:.2f}" if best_level is not None else "-"
+        best_stats, best_type, best_level = {}, "", None
     inner, edge = stats.get("interior") or {}, stats.get("boundary") or {}
+    b_inner, b_edge = best_stats.get("interior") or {}, best_stats.get("boundary") or {}
     fmt = lambda v: "-" if v is None else f"{v:.4f}"
-    message = (f"Completed: {progress:.1f}% ({iteration}/{n}) - Current orthogonality: max {fmt(stats.get('max'))}, "
-        f"inner {fmt(inner.get('max'))}, boundary {fmt(edge.get('max'))}")
-    message += f" [Best score: {best_ortho:.3f} (mode: '{best_type:^6}' - level: {level_txt})]"
+    level_txt = f"{best_level:.2f}" if best_level is not None else "-"
+    message = (f"Completed: {progress:.1f}% ({iteration}/{n}) - Current: max {fmt(stats.get('max'))} "
+        f"(inner {fmt(inner.get('max'))}, boundary {fmt(edge.get('max'))})"
+        f" [Best: max {fmt(best_stats.get('max'))} (inner {fmt(b_inner.get('max'))}, boundary {fmt(b_edge.get('max'))})"
+        f" - mode '{best_type}', level {level_txt}]")
     info["progress"], info["message"] = progress, message
-    info["history"].append({"iteration": iteration, "score": stats.get("score"), "best": best_ortho,
-        "min": stats.get("min"), "mean": stats.get("mean"), "max": stats.get("max"), "p95": stats.get("p95"),
-        "n": stats.get("n"), "over_002": stats.get("over_002"), "over_005": stats.get("over_005"),
-        "interior_max": inner.get("max"), "interior_p95": inner.get("p95"), "interior_over": inner.get("over_limit"),
-        "boundary_max": edge.get("max"), "boundary_p95": edge.get("p95"), "boundary_over": edge.get("over_limit")})
+    info["history"].append({"iteration": iteration,
+        "max": stats.get("max"), "mean": stats.get("mean"), "p95": stats.get("p95"),
+        "interior_max": inner.get("max"), "boundary_max": edge.get("max"),
+        "best": best_stats.get("max"), "best_interior_max": b_inner.get("max"), "best_boundary_max": b_edge.get("max")})
     if info.get("stop"): study.stop()
 
-def run_grid_optimization(processes: dict, key: str, iterations: int, polygon:GeometryList, space: dict, 
-    project_cache: dict, utm_crs: str, target: float = constants.ORTHO_DEFAULT_TARGET, 
-    boundary_target: float = constants.ORTHO_DEFAULT_BOUNDARY) -> None:
+def run_grid_optimization(processes: dict, key: str, iterations: int, polygon:GeometryList, 
+    space: dict, project_cache: dict, utm_crs: str) -> None:
     info = processes[key]
-    info["target"], info["boundary_target"] = target, boundary_target
     try:
         def stop_checker():
             current = processes.get(key)
@@ -414,8 +414,7 @@ def run_grid_optimization(processes: dict, key: str, iterations: int, polygon:Ge
                     return
                 space = {**space, 'mode': [m for m in space['mode'] if m != 'auto']}   # continue with custom only
         optuna_func = partial(
-            objective_function, polygon=polygon, space=space, stop_checker=stop_checker, base_meshes=base_meshes,
-            target=target, boundary_target=boundary_target
+            objective_function, polygon=polygon, space=space, stop_checker=stop_checker, base_meshes=base_meshes
         )
         study = optuna.create_study(sampler=optuna.samplers.TPESampler(seed=42), direction="minimize")
         callback = partial(optuna_callback, info=info, n=iterations)
@@ -427,8 +426,6 @@ def run_grid_optimization(processes: dict, key: str, iterations: int, polygon:Ge
             info["grid"] = None
             return
         best_params = study.best_params
-        notice = info.get("message", "Optimization completed")
-        if "[" in notice: notice = notice.split("[", 1)[1].split("(", 1)[0]
         info["status"], info["message"] = 'finalizing', "Generating final grid..."
         try:
             mk = mk_from_params(best_params, polygon, base_meshes)
@@ -439,7 +436,7 @@ def run_grid_optimization(processes: dict, key: str, iterations: int, polygon:Ge
             info["grid"], info["best_params"] = None, best_params
             return
         project_cache["mk"], project_cache["mk_crs"] = mk, utm_crs
-        info["final_stats"] = ortho_stats(mk, target, boundary_target)   # the grid that is shown (after small-link removal)
+        info["final_stats"] = ortho_stats(mk)   # the grid that is shown (after small-link removal)
         # The optimization works in metres (UTM); the grid that is shown / saved / interpolated is in lon/lat
         # (netCDF_creator labels it EPSG:4326, so it must really be lon/lat – before, it held UTM metres)
         grid_uds = ugrid_to_wgs84(netCDF_creator(mk), utm_crs)
@@ -447,9 +444,9 @@ def run_grid_optimization(processes: dict, key: str, iterations: int, polygon:Ge
         info["grid"] = json.loads(best_grid.to_json())
         # 'level' exists only when the best trial used custom mode (auto has no level -> was KeyError: 'level')
         display_params = {k: (f"{v:.3f}" if isinstance(v, float) else v) for k, v in best_params.items()}
-        notice += f" - Best parameters: {display_params})"
         project_cache['grid_uds'] = grid_uds; info["best_params"] = study.best_params
-        info["status"] = "finished"; info["message"] = f"Completed: {notice}"
+        info["status"] = "finished"
+        info["message"] = f"Completed {len(completed)} trials - Best parameters: {display_params}"
     except Exception as e:
         if info:
             info["status"], info["message"] = "failed", f"Internal Error: {e}"
@@ -598,11 +595,9 @@ def _boundary_band(mesh) -> np.ndarray:
     boundary_nodes[sides[count == 1].ravel()] = True    # a side used by one cell only is on the boundary
     return boundary_nodes[edge_nodes].any(axis=1)
 
-def ortho_stats(mk: MeshKernel, target: float = constants.ORTHO_DEFAULT_TARGET, boundary_target: float = constants.ORTHO_DEFAULT_BOUNDARY) -> dict:
-    """Orthogonality statistics of a grid (0 = perfect). Besides max / mean: the 95th percentile, how many flow
-    links exceed 0.02 / 0.05, split into the band along the boundary (limit boundary_target) and the inner grid
-    (limit target) -> tells whether a high maximum comes from a few cells at the boundary or from the whole grid.
-    'score' = worst max / limit of the two parts: <= 1 means both parts meet their limit."""
+def ortho_stats(mk: MeshKernel) -> dict:
+    """Orthogonality statistics of a grid (0 = perfect): max, mean and 95th percentile of all flow links, and
+    the max / 95th percentile of the band along the boundary and of the inner grid (where the worst links are)."""
     mesh = mk.mesh2d_get()
     orth = np.asarray(mk.mesh2d_get_orthogonality().values, dtype=np.float64)
     valid = orth != -999                                # boundary sides have no flow link
@@ -610,18 +605,12 @@ def ortho_stats(mk: MeshKernel, target: float = constants.ORTHO_DEFAULT_TARGET, 
     if band.size != orth.size: band = np.zeros(orth.size, dtype=bool)
     o, ob, oi = orth[valid], orth[valid & band], orth[valid & ~band]
     r4 = lambda v: round(float(v), 4)
-    def part(a, limit):
-        if not a.size: return {"n": 0, "max": None, "p95": None, "limit": limit, "over_limit": 0}
-        return {"n": int(a.size), "max": r4(a.max()), "p95": r4(np.percentile(a, 95)), 
-            "limit": limit, "over_limit": int((a > limit).sum())
-        }
-    if not o.size: return {"n": 0, "target": target, "boundary_target": boundary_target}
-    inner, edge = part(oi, target), part(ob, boundary_target)
-    score = max((inner["max"] or 0.0) / target, (edge["max"] or 0.0) / boundary_target)
-    return {"n": int(o.size), "target": target, "boundary_target": boundary_target,
-        "min": r4(o.min()), "mean": r4(o.mean()), "max": r4(o.max()), "p95": r4(np.percentile(o, 95)),
-        "over_002": int((o > constants.ORTHO_LIMITS[0]).sum()), "over_005": int((o > constants.ORTHO_LIMITS[1]).sum()),
-        "score": round(float(score), 4), "ok": bool(score <= 1.0), "interior": inner, "boundary": edge
+    def part(a):
+        if not a.size: return {"n": 0, "max": None, "p95": None}
+        return {"n": int(a.size), "max": r4(a.max()), "p95": r4(np.percentile(a, 95))}
+    if not o.size: return {"n": 0}
+    return {"n": int(o.size), "min": r4(o.min()), "mean": r4(o.mean()), "max": r4(o.max()),
+        "p95": r4(np.percentile(o, 95)), "interior": part(oi), "boundary": part(ob)
     }
 
 def _triangle_angles(mesh):
@@ -638,8 +627,7 @@ def _triangle_angles(mesh):
     ang = np.stack(ang, axis=1)
     return ang.min(axis=1), ang.max(axis=1)
 
-def grid_quality_report(mk: MeshKernel, crs: str, target: float = constants.ORTHO_DEFAULT_TARGET,
-    boundary_target: float = constants.ORTHO_DEFAULT_BOUNDARY) -> dict:
+def grid_quality_report(mk: MeshKernel, crs: str) -> dict:
     """What D-Flow FM will complain about, plus the angle/orthogonality statistics of the grid."""
     from pyproj import Transformer
     k, crs_m = to_metric_kernel(mk, crs)
@@ -651,8 +639,8 @@ def grid_quality_report(mk: MeshKernel, crs: str, target: float = constants.ORTH
         lon, lat = Transformer.from_crs(crs_m, "EPSG:4326", always_xy=True).transform(cx, cy)
         points = [[float(a), float(b)] for a, b in zip(lat, lon)]
     amin, amax = _triangle_angles(mesh)
-    orth = np.asarray(k.mesh2d_get_orthogonality().values); orth = orth[orth != -999]
-    stats = ortho_stats(k, target, boundary_target)
+    orth = np.asarray(k.mesh2d_get_orthogonality().values); 
+    orth, stats = orth[orth != -999], ortho_stats(k)
     return {
         "n_nodes": int(mesh.node_x.size), "n_edges": int(mesh.edge_x.size), "n_faces": int(mesh.face_x.size),
         "small_links": int(cx.size), "small_link_points": points,           # [lat, lon] for Leaflet

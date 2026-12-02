@@ -8,6 +8,7 @@ CAL_LOG_FLUSH_SEC = 1.0         # solver output is buffered and written to the l
 CAL_LOG_PROGRESS_STEP = 5.0     # a solver progress line is written to the calibration log every 5 % per scenario
 LOG_TAIL_MAX_BYTES = 512 * 1024 # log tail route: at most this much new text per request (the page keeps only the end)
 LOG_LOAD_MAX_BYTES = 2 * 1024 * 1024  # 'Load log' button: only the last 2 MB of a log file
+PROJECT_THRESHOLD_FILE = "dashboard_thresholds.json"     # <project>/others/<file>: the project's own thresholds
 
 #  brute-force protection
 WINDOW = 15 * 60
@@ -397,9 +398,6 @@ FILL_LIMIT = -998.0        # DELWAQ writes -999 for inactive cells (z-layers) â€
 # Grid configuration
 SMALL_FLOW_EDGE_THRESHOLD = 0.15
 DFM_SMALL_LINK_THRESHOLD = 0.1      # D-Flow FM default (Removesmalllinkstrsh)
-ORTHO_LIMITS = (0.02, 0.05)          # Deltares guidance: < 0.02 inside the grid, up to ~0.05 near closed boundaries
-ORTHO_DEFAULT_TARGET = ORTHO_LIMITS[0]           # default limit for the inner grid
-ORTHO_DEFAULT_BOUNDARY = ORTHO_LIMITS[1]         # default limit for the band of cells along the boundary
 FILL_INT, FILL_DBL = -999, -999.0
 DEPTH_MISSING_HINT = ("Please interpolate the depth for the grid nodes first (Grid tab -> Interpolation), "
     "save the grid and use it in this scenario. Otherwise the HYD simulation cannot be run correctly."

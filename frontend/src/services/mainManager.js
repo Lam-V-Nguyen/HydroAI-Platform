@@ -215,7 +215,7 @@ function bindShell() {
     initAccountMenu({ toast, beforeOpen: () => settings.classList.remove('show') })
         .then(me => initShareDialog({ toast, me, beforeOpen: () => settings.classList.remove('show') }));
     initThresholdEditor({
-        toast, beforeOpen: () => settings.classList.remove('show'),
+        toast, getProject: () => getLastProject(), beforeOpen: () => settings.classList.remove('show'),
         onSaved: () => dashboard?.refresh(true),          // recompute alerts / WQI with the new thresholds
     });
     document.getElementById('reset-layout').addEventListener('click', () => {
@@ -225,7 +225,10 @@ function bindShell() {
     });
     document.getElementById('reload-thresholds').addEventListener('click', async () => {
         try {
-            await fetch('/dashboard/thresholds', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reload: true }) });
+            await fetch('/dashboard/thresholds', { 
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, 
+                body: JSON.stringify({ projectName: getLastProject(), reload: true })
+            });
             settings.classList.remove('show'); toast('Thresholds reloaded'); dashboard?.refresh(true);
         } catch (e) { toast(`Error: ${e.message}`); }
     });

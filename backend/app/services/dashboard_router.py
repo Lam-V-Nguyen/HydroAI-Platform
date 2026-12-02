@@ -19,7 +19,7 @@ Cache: Redis (if available) or memory; the key includes the result files' "versi
 """
 import asyncio, gzip, json, os, time, traceback, msgpack, importlib
 from typing import Optional
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 from services import dashboard_functions as dfn
 from services import dashboard_results as dres
@@ -106,7 +106,7 @@ async def dashboard_summary(request: Request, user=Depends(functions.basic_auth)
         body = await _body(request)
         project = _project(body, user)
         end, period = body.get("end"), body.get("period", "7d")
-        key = f"summary:{project}:{_version(project)}:{end}:{period}"
+        key = f"summary:{project}:{_version(project)}:{dfn.thresholds_version(project)}:{end}:{period}"
         data = await _cached(request, key, dfn.summarize, project, end, period)
         return {"status": "ok", **data}
     except Exception as e: functions.error("/dashboard/summary", e)
@@ -117,7 +117,7 @@ async def dashboard_alerts(request: Request, user=Depends(functions.basic_auth))
         body = await _body(request)
         project = _project(body, user)
         end, period = body.get("end"), body.get("period", "7d")
-        key = f"summary:{project}:{_version(project)}:{end}:{period}"
+        key = f"summary:{project}:{_version(project)}:{dfn.thresholds_version(project)}:{end}:{period}"
         summary = await _cached(request, key, dfn.summarize, project, end, period)
         alerts = dfn.alerts_from_checks(summary["checks"], limit=200)
         if body.get("severities"):
@@ -187,32 +187,41 @@ async def dashboard_layers(request: Request, user=Depends(functions.basic_auth))
         return {"status": "ok", "layers": data}
     except Exception as e: functions.error("/dashboard/layers", e)
 
-async def _clear_summary_cache(request: Request):
-    """Thresholds changed -> checks / WQI / alerts must be recomputed."""
-    _MEMORY_CACHE.clear()
-    redis = getattr(request.app.state, "redis", None)
-    if redis is not None:
-        try:
-            async for k in redis.scan_iter("dashboard:summary:*"):
-                await redis.delete(k)
-        except Exception: traceback.print_exc()
+def _require_edit(request: Request, body: dict, user: str) -> None:
+    """Saving thresholds changes the project: /dashboard/* counts as read-only in project_definer, so check here.
+    Allowed: the owner, an 'edit' share, an administrator for the sample projects; never a viewer account."""
+    u = functions.current_user(request)
+    if u is None or not u.can_write: raise HTTPException(status_code=403, detail="Read-only account (viewer)")
+    name = (body.get("projectName") or "").strip().strip("/").split("/")[-1]
+    owner, project = functions.split_project_ref(name, user)
+    if owner == functions.PUBLIC_OWNER or user == "admin":
+        if not u.is_admin:
+            raise HTTPException(status_code=403, detail="The sample project is read-only. Copy it to your own projects first.")
+    elif owner != user:
+        from services import auth_store
+        if auth_store.share_access(owner, project, user) != "edit":
+            raise HTTPException(status_code=403, detail="Read-only shared project (view access)")
 
 @router.post("/thresholds")
 async def dashboard_thresholds(request: Request, user=Depends(functions.basic_auth)):
-    """Body: {} -> read | {reload: true} -> reload the file | {save: {substances, physics}} -> overwrite the file."""
+    """Body: {projectName} -> the project's thresholds (the defaults when it has none of its own)
+    | {projectName, save: {substances, physics}} -> save them for this project | {projectName, reset: true} -> defaults again
+    | {projectName, reload: true} -> read the files again. The summary cache key holds the thresholds version."""
     try:
         body = await _body(request)
+        project = _project(body, user)
         if body.get("save") is not None:
-            functions.require_admin(request)        # thresholds are shared by all users -> admins only
-            data = await asyncio.to_thread(dfn.save_thresholds, body["save"])
-            await _clear_summary_cache(request)
-        elif body.get("reload"):
-            await _clear_summary_cache(request)
-            data = dfn.reload_thresholds()
-        else: data = dfn.load_thresholds()
+            _require_edit(request, body, user)
+            data = await asyncio.to_thread(dfn.save_thresholds, project, body["save"])
+        elif body.get("reset"):
+            _require_edit(request, body, user)
+            data = await asyncio.to_thread(dfn.reset_thresholds, project)
+        elif body.get("reload"): data = dfn.reload_thresholds(project)
+        else: data = dfn.load_thresholds(project)
         return {"status": "ok", **json.loads(json.dumps(data))}
     except ValueError as e: functions.error("/dashboard/thresholds", e, 400)
     except Exception as e: functions.error("/dashboard/thresholds", e)
+
 # Weather Live
 @router.post("/weather")
 async def dashboard_weather(request: Request, user=Depends(functions.basic_auth)):

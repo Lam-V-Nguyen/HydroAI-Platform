@@ -346,7 +346,7 @@
       </div>
       <div class="pop-section"><h4>Alert thresholds</h4>
         <button class="btn small" id="edit-thresholds"><span data-icon="sliders"></span>Edit thresholds…</button>
-        <div style="font-size:11px; color: var(--muted); margin-top:6px">View and overwrite dashboard_thresholds.json.</div>
+        <div style="font-size:11px; color: var(--muted); margin-top:6px">Saved for the current project only.</div>
       </div>
       <div class="pop-section"><h4>Maintenance</h4>
         <div style="display:flex; flex-direction:column; gap:6px">
@@ -389,15 +389,16 @@
     <div class="modal-backdrop" id="thresholds-modal">
       <div class="modal">
         <div class="modal-head">
-          <span data-icon="sliders"></span><h3>Alert thresholds</h3>
+          <span data-icon="sliders"></span><h3>Alert thresholds - <span id="thr-project"></span></h3>
           <button class="btn icon-only ghost" data-close-modal title="Close"><span data-icon="x"></span></button>
         </div>
         <div class="modal-body" id="thresholds-modal-body"></div>
         <div class="modal-foot">
-          <button class="btn small" id="thr-reload" title="Discard unsaved edits and read the file again">Reload from file</button>
+          <button class="btn small" id="thr-reload" title="Discard unsaved edits">Discard changes</button>
+          <button class="btn small" id="thr-reset" title="Delete this project's thresholds and use the defaults">Reset to defaults</button>
           <span style="flex:1"></span>
           <button class="btn small" data-close-modal>Cancel</button>
-          <button class="btn small primary" id="thr-save">Save (overwrite)</button>
+          <button class="btn small primary" id="thr-save">Save for this project</button>
         </div>
       </div>
     </div>

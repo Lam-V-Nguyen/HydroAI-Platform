@@ -5,10 +5,11 @@
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const FIELDS = ['label', 'unit', 'direction', 'medium', 'high', 'category'];
+let getProject = () => '';
 
 async function post(body) {
     const res = await fetch('/dashboard/thresholds', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projectName: getProject(), ...body }),
     });
     let data = null;
     try { data = await res.json(); } catch (e) { /* ignore */ }
@@ -40,7 +41,10 @@ function tableHtml(group, title, rows, note) {
 }
 
 function render(data) {
+    const own = data.source === 'project';
     $('thresholds-modal-body').innerHTML =
+        `<div class="thr-note">${own ? 'This project uses its own thresholds.'
+            : 'This project uses the default thresholds. Saving stores a copy for this project only.'}</div>` +
         tableHtml('substances', 'Water quality (WAQ substances)', data.substances,
             'Key = WAQ variable name without the <code>mesh2d_</code> prefix (e.g. <code>OXY</code>, <code>EColi</code>).') +
         `<button type="button" class="btn small" data-add>+ Add substance</button>` +
@@ -69,9 +73,10 @@ function collect() {
     return { data: out, errors };
 }
 
-export function initThresholdEditor({ toast = () => {}, onSaved = () => {}, beforeOpen = () => {} } = {}) {
+export function initThresholdEditor({ toast = () => {}, onSaved = () => {}, beforeOpen = () => {}, getProject: gp } = {}) {
     const modal = $('thresholds-modal'), body = $('thresholds-modal-body');
-    if (!modal) return;
+    if (!modal) return; if (gp) getProject = gp;
+    const projectName = () => String(getProject() || '').split('/').pop();
     const showError = (msgs) => { const e = $('thr-error'); if (e) e.innerHTML = msgs.map(esc).join('<br>'); };
     const load = async (reload = false) => {
         body.innerHTML = '<div class="empty-state">Loading thresholds…</div>';
@@ -79,7 +84,7 @@ export function initThresholdEditor({ toast = () => {}, onSaved = () => {}, befo
         catch (e) { body.innerHTML = `<div class="empty-state error-state">${esc(e.message)}</div>`; }
     };
     $('edit-thresholds')?.addEventListener('click', async () => {
-        beforeOpen(); modal.classList.add('show'); await load();
+        beforeOpen(); $('thr-project').textContent = projectName(); modal.classList.add('show'); await load();
     });
     body.addEventListener('click', (e) => {
         if (e.target.closest('[data-del]')) e.target.closest('tr').remove();
@@ -90,10 +95,17 @@ export function initThresholdEditor({ toast = () => {}, onSaved = () => {}, befo
         }
     });
     $('thr-reload').addEventListener('click', () => load(true));     // discard unsaved changes, re-read the file
+    $('thr-reset').addEventListener('click', async () => {
+        if (!confirm(`Delete the thresholds of project '${projectName()}' and use the defaults again?`)) return;
+        try {
+            render(await post({ reset: true }));
+            toast('Thresholds reset to the defaults'); onSaved();
+        } catch (e) { showError([e.message]); }
+    });
     $('thr-save').addEventListener('click', async () => {
         const { data, errors } = collect();
         if (errors.length) { showError(errors); return; }
-        if (!confirm('Overwrite dashboard_thresholds.json with these values?\n(A backup .bak file is kept.)')) return;
+        if (!confirm(`Save these thresholds for project '${projectName()}'?\n(Other projects are not changed.)`)) return;
         try {
             const res = await post({ save: data });
             render(res); modal.classList.remove('show');

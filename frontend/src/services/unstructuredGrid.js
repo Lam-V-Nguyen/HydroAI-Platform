@@ -222,37 +222,31 @@ export async function plotUnstructuredGrid(obj, map, color='red') {
     return tempLayer;
 }
 
-export async function orthoPlotter(data, plotDiv, titleX, titleY, chartTitle, target = null, boundaryTarget = null) {
+export async function orthoPlotter(data, plotDiv, titleX, titleY, chartTitle) {
     if (!plotDiv) { alert("plotDiv is null"); return; }
     if (!data || data.length === 0) return;
     Plotly.purge(plotDiv); plotDiv.innerHTML = "";
     const x = data.map(d => d.iteration), col = k => data.map(d => d[k] ?? null);
     const has = k => data.some(d => d[k] !== undefined && d[k] !== null);
-    // running best of the inner / boundary maximum: shows whether the optimization still improves
-    const runMin = vals => { let b = null; return vals.map(v => (v === null ? b : (b = b === null ? v : Math.min(b, v)))); };
     const line = (y, name, extra = {}) => ({ x, y, mode: 'lines', type: 'scatter', name, connectgaps: false, ...extra });
     const traces = [];
     if (has('interior_max')) {
-        // hover: how many links exceed the limit -> a high max from a few boundary cells or from the whole grid
-        traces.push(line(col('interior_max'), 'Inner max', { line: { width: 2 },
-            customdata: col('interior_over'), hovertemplate: 'Inner max %{y:.4f}<br>links over limit: %{customdata}<extra></extra>' }));
-        traces.push(line(col('boundary_max'), 'Boundary max', { line: { width: 2 },
-            customdata: col('boundary_over'), hovertemplate: 'Boundary max %{y:.4f}<br>links over limit: %{customdata}<extra></extra>' }));
-        traces.push(line(col('p95'), '95% of links', { line: { width: 2 },
-            customdata: data.map(d => [d.over_002, d.over_005]),
-            hovertemplate: '95% below %{y:.4f}<br>over 0.02: %{customdata[0]}, over 0.05: %{customdata[1]}<extra></extra>' }));
+        // each trial: where its worst link is (inner grid or along the boundary) and how good most links are
+        traces.push(line(col('interior_max'), 'Inner max', { line: { width: 1.5 } }));
+        traces.push(line(col('boundary_max'), 'Boundary max', { line: { width: 1.5 } }));
+        traces.push(line(col('p95'), '95% of links below', { line: { width: 1.5 } }));
         traces.push(line(col('mean'), 'Mean', { line: { width: 1.5 } }));
-        traces.push(line(runMin(col('interior_max')), 'Best inner max', { line: { width: 2, dash: 'dot' } }));
+        // the best grid so far = smallest max orthogonality (the grid the optimization will deliver)
+        if (has('best_interior_max')) {
+            traces.push(line(col('best'), 'Best so far (max)', { line: { width: 3, dash: 'dot', color: 'black' },
+                customdata: data.map(d => [d.best_interior_max, d.best_boundary_max]),
+                hovertemplate: 'Best max %{y:.4f}<br>inner %{customdata[0]:.4f}, boundary %{customdata[1]:.4f}<extra></extra>' })
+            );
+        }
     } else {                                              // history of an older run: min / mean / max only
         traces.push(line(col('min'), 'Min', { line: { width: 2 } }));
         traces.push(line(col('mean'), 'Mean', { line: { width: 2 } }));
         traces.push(line(col('max'), 'Max', { line: { width: 2 } }));
-    }
-    // limits as dashed lines over the whole step range
-    for (const [v, label, color] of [[target, 'Inner limit', 'dimgray'], [boundaryTarget, 'Boundary limit', 'darkgray']]) {
-        if (!(v > 0)) continue;
-        traces.push({ x: [x[0], x[x.length - 1]], y: [v, v], mode: 'lines', type: 'scatter', name: `${label} ${v}`,
-            line: { dash: 'dash', width: 1.5, color }, hoverinfo: 'name' });
     }
     const layout = {
         title: { text: chartTitle, font: { size: 20, color: 'black', weight: 'bold' } },

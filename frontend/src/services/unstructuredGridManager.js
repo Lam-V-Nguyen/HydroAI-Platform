@@ -36,7 +36,6 @@ const obj = {
     colorBarContainer: $("custom-colorbar-grid"), colorBarColor: $("colorbar-gradient"),
     colorBarTitle: $("colorbar-title"), colorBarLabel: $("colorbar-label"),
     optimizeCloseBtn: $("optimization-close"), checkGridBtn: $("check-grid"),
-    orthoTarget: $("ortho-limit-inner"), orthoBoundaryTarget: $("ortho-limit-boundary"),
 };
 
 const row = ['Name', 'Municipality', 'Area', 'Perimeter', 'Max Depth', 'Min Depth', 'Average Depth'];
@@ -60,29 +59,13 @@ setupTabs(document); await getProject();
 const mapObj = await initMap('leaflet-map-grid'); 
 mapOptions(mapObj); lakeOptions(); dataBaseOptions(); unGridManager(); 
 
-// Orthogonality limits typed by the user (0 < value < 1). null (after an alert) when invalid.
-function readOrthoLimits() {
-    const inner = Number(obj.orthoTarget?.value ?? 0.02), boundary = Number(obj.orthoBoundaryTarget?.value ?? 0.05);
-    const ok = v => Number.isFinite(v) && v > 0 && v < 1;
-    if (!ok(inner) || !ok(boundary)) {
-        alert("Orthogonality limits must be numbers between 0 and 1 (e.g. 0.02 inside, 0.05 at the boundary)."); return null;
-    }
-    return { orthoTarget: inner, orthoBoundaryTarget: boundary };
-}
-
 // Readable orthogonality block for the Check Grid report and the end of an optimization
 function orthoReport(o) {
     if (!o || !o.n) return 'Orthogonality: no flow links.';
-    const part = (name, p) => p && p.n
-        ? `  ${name}: ${p.n} links, max ${p.max}, 95% ${p.p95}, over limit ${p.limit}: ${p.over_limit}`
-        : `  ${name}: no links`;
-    const verdict = o.ok ? 'both limits met'
-        : (o.interior?.over_limit > 0 ? 'the INNER grid exceeds its limit' : 'only cells along the BOUNDARY exceed their limit');
+    const part = (name, p) => p && p.n ? `  ${name}: ${p.n} links, max ${p.max}, 95% below ${p.p95}` : `  ${name}: no links`;
     return [
         `Orthogonality (0 = perfect): max ${o.max}, mean ${o.mean}, 95% of links below ${o.p95}`,
-        `  Links over 0.02: ${o.over_002} of ${o.n}   over 0.05: ${o.over_005}`,
-        part('Inner grid', o.interior), part('Boundary band', o.boundary),
-        `  -> ${verdict}`
+        part('Inner grid', o.interior), part('Along the boundary', o.boundary)
     ].join('\n');
 }
 
@@ -625,35 +608,35 @@ function unGridManager() {
         if (pointLayer === null) { alert("Please generate vertexes first."); return; }
         if (e.target.disabled) return;
         const levelSelector = obj.scaleSelector.value, pointCollection = [];
-    levelValue = levelSelector === "auto" ? '' : Number(obj.scaleFactor.value);
-    if (levelValue !== '' && (!Number.isFinite(levelValue) || levelValue <= 0)) {
-        alert("Scale factor must be a positive number."); return;
-    }
-    pointLayer.eachLayer(layer => {
-        const latlng = layer.getLatLng();
-        pointCollection.push([latlng.lat, latlng.lng]);
-    });
-    if (pointCollection.length < 3) { alert("Polygon must have at least 3 vertexes."); return; }
-    const contents = { projectName: currentProject, pointCollection: pointCollection, levelValue: levelValue };
-    e.target.disabled = true; let response = null;
-    signalSender('showOverlay', 'Generating an Unstructured Grid.\nPlease wait...');
-    try { response = await jsonLoader('grid_creator', contents); }
-    catch (error) { alert(`Grid generation failed: ${error.message || error}`); return; }
-    finally { signalSender('hideOverlay'); e.target.disabled = false; }
-    if (!response || response.status === "error") {
-        alert(response?.message || "Grid generation failed (no response from server)."); return;
-    }
-    gridLayer = clearMap(gridLayer, mapObj); orthoLayer = clearMap(orthoLayer, mapObj);
-    qualityLayer = clearMap(qualityLayer, mapObj);
-    gridLayer = await plotUnstructuredGrid(response.content.polygon, mapObj);
-    interpolatedPointLayer = clearMap(interpolatedPointLayer, mapObj);
-    gridPoints = clearMap(gridPoints, mapObj);
-    gridPoints = await plotUnstructuredGrid(response.content.point, mapObj, 'black');
-    moveChecked = false; obj.moveCheckbox.checked = false;
-    refineChecked = false; obj.refinementCheckbox.checked = false;
-    obj.refinementCheckbox.dispatchEvent(new Event('change'));
-    obj.depthCheckbox.checked = false; obj.depthCheckbox.dispatchEvent(new Event('change'));
-    obj.orthoCheckbox.checked = false; obj.orthoCheckbox.dispatchEvent(new Event('change'));
+        levelValue = levelSelector === "auto" ? '' : Number(obj.scaleFactor.value);
+        if (levelValue !== '' && (!Number.isFinite(levelValue) || levelValue <= 0)) {
+            alert("Scale factor must be a positive number."); return;
+        }
+        pointLayer.eachLayer(layer => {
+            const latlng = layer.getLatLng();
+            pointCollection.push([latlng.lat, latlng.lng]);
+        });
+        if (pointCollection.length < 3) { alert("Polygon must have at least 3 vertexes."); return; }
+        const contents = { projectName: currentProject, pointCollection: pointCollection, levelValue: levelValue };
+        e.target.disabled = true; let response = null;
+        signalSender('showOverlay', 'Generating an Unstructured Grid.\nPlease wait...');
+        try { response = await jsonLoader('grid_creator', contents); }
+        catch (error) { alert(`Grid generation failed: ${error.message || error}`); return; }
+        finally { signalSender('hideOverlay'); e.target.disabled = false; }
+        if (!response || response.status === "error") {
+            alert(response?.message || "Grid generation failed (no response from server)."); return;
+        }
+        gridLayer = clearMap(gridLayer, mapObj); orthoLayer = clearMap(orthoLayer, mapObj);
+        qualityLayer = clearMap(qualityLayer, mapObj);
+        gridLayer = await plotUnstructuredGrid(response.content.polygon, mapObj);
+        interpolatedPointLayer = clearMap(interpolatedPointLayer, mapObj);
+        gridPoints = clearMap(gridPoints, mapObj);
+        gridPoints = await plotUnstructuredGrid(response.content.point, mapObj, 'black');
+        moveChecked = false; obj.moveCheckbox.checked = false;
+        refineChecked = false; obj.refinementCheckbox.checked = false;
+        obj.refinementCheckbox.dispatchEvent(new Event('change'));
+        obj.depthCheckbox.checked = false; obj.depthCheckbox.dispatchEvent(new Event('change'));
+        obj.orthoCheckbox.checked = true; obj.orthoCheckbox.dispatchEvent(new Event('change'));
     });
     // Generate orthogonality
     obj.orthoCheckbox.addEventListener('change', async (e) => {
@@ -715,7 +698,6 @@ function unGridManager() {
             const latlng = layer.getLatLng(); pointCollection.push([latlng.lat, latlng.lng]);
         });
         if (pointCollection.length === 0) { alert("No vertexes found."); return; }
-        const limits = readOrthoLimits(); if (!limits) return;
         pointCollection.push(pointCollection[0]);
         // Reset UI
         activeProject = currentProject; isRunning = true;
@@ -723,7 +705,7 @@ function unGridManager() {
         obj.menuContent.style.display = 'none'; obj.optimizeCloseBtn.innerText = 'Stop';
         const contents = { projectName: currentProject, pointCollection: pointCollection,
             autoMode: autoChecked, customMode: customChecked, iterations: iterations, 
-            levelFrom: levelFrom, levelTo: levelTo, ...limits
+            levelFrom: levelFrom, levelTo: levelTo
         };
         try {
             const start = await jsonLoader('start_grid_optimization', contents);
@@ -810,8 +792,7 @@ function unGridManager() {
         e.target.disabled = true; signalSender('showOverlay', 'Checking the grid.\nPlease wait...');
         let res = null;
         const gridPoints = interpolatedPointLayer ? interpolatedPointLayer.toGeoJSON() : null;   // interpolated node depths
-        const limits = readOrthoLimits(); if (!limits) return;
-        try { res = await jsonLoader('grid_quality_check', { projectName: currentProject, gridPoints: gridPoints, ...limits }); }
+        try { res = await jsonLoader('grid_quality_check', { projectName: currentProject, gridPoints: gridPoints }); }
         catch (error) { res = { status: 'error', message: error.message || String(error) }; }
         finally { signalSender('hideOverlay'); e.target.disabled = false; }
         if (!res || res.status === 'error') { alert(`Grid check failed: ${res?.message || 'no response from server'}`); return; }
@@ -1176,8 +1157,9 @@ function updateLog(project, chartDiv, progress_bar, progress_text, seconds, map)
                     obj.orthoCheckbox.checked = true; obj.orthoCheckbox.dispatchEvent(new Event('change'));
                 } else { alert('No grid has been found. Consider running the optimization again.'); }
                 if (statusRes.final_stats) progress_text.innerText = `${statusRes.message}\n${orthoReport(statusRes.final_stats)}`;
-                if (statusRes.his?.length) await orthoPlotter(statusRes.his, chartDiv, 'Step', 'Orthogonality',
-                    'Orthogonality History', statusRes.target, statusRes.boundary_target);
+                if (statusRes.his?.length) {
+                    await orthoPlotter(statusRes.his, chartDiv, 'Step', 'Orthogonality', 'Orthogonality History');
+                }
                 obj.optimizeCloseBtn.innerText = "Close and Plot Grid"; return;
             }
             if (statusRes.status === "failed") {
@@ -1185,9 +1167,7 @@ function updateLog(project, chartDiv, progress_bar, progress_text, seconds, map)
                 alert(statusRes.message); return;
             }
             // Plotting Orthogonality
-            await orthoPlotter(statusRes.his, chartDiv, 'Step', 'Orthogonality', 
-                'Orthogonality History', statusRes.target, statusRes.boundary_target
-            );
+            await orthoPlotter(statusRes.his, chartDiv, 'Step', 'Orthogonality', 'Orthogonality History');
         } catch (error) { 
             alert("Polling error: " + (error.message || error)); isRunning = false;
             clearInterval(logInterval); logInterval = null; 

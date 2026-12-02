@@ -2,7 +2,7 @@ import os, json, tempfile, threading
 from fastapi import UploadFile, File, APIRouter, Request, Depends, Form
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.concurrency import run_in_threadpool
-from services import functions, grid_functions, constants
+from services import functions, grid_functions
 from config import PROJECT_ROOT
 from shapely.geometry import Point, Polygon
 import numpy as np, geopandas as gpd
@@ -32,12 +32,9 @@ def polygon_generator(body: dict = Depends(functions.json_body)):
 def init_lakes(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
         project_name, _ = functions.project_definer(body.get('projectName'), user)
-        lakes_dir = os.path.normpath(os.path.join(PROJECT_ROOT, project_name, "lakes"))
-        os.makedirs(lakes_dir, exist_ok=True)
         project_cache = request.app.state.project_cache.setdefault(project_name,{})
-        grid_functions.lake_generation(lakes_dir, project_cache)
-        lake_json = os.path.normpath(os.path.join(lakes_dir, 'lakes.json'))
-        with open(lake_json, 'r') as f:
+        lake_json, _ = grid_functions.lake_generation(project_cache)
+        with open(lake_json, 'r', encoding='utf-8') as f:
             result = json.load(f)
         return JSONResponse({'content': result, 'status': 'ok'})
     except Exception as e: functions.error('/init_lakes', e)
@@ -47,10 +44,8 @@ def load_lakes(request: Request, body: dict = Depends(functions.json_body), user
     try:
         lake = body.get('lakeName')
         project_name, _ = functions.project_definer(body.get('projectName'), user)
-        lakes_dir = os.path.normpath(os.path.join(PROJECT_ROOT, project_name, "lakes"))
-        os.makedirs(lakes_dir, exist_ok=True)
         project_cache = request.app.state.project_cache.setdefault(project_name, {})
-        grid_functions.lake_generation(lakes_dir, project_cache)
+        grid_functions.lake_generation(project_cache)
         lake_db, depth_db = project_cache['lake_db'], project_cache['depth_db']
         if lake != 'all':
             lake_data = lake_db[lake_db['name'] == lake].copy()
@@ -75,12 +70,9 @@ def load_lakes(request: Request, body: dict = Depends(functions.json_body), user
 @router.post("/search_lake")
 def search_lake(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     project_name, _ = functions.project_definer(body.get('projectName'), user)
-    lake_dir = os.path.join(PROJECT_ROOT, project_name, "lakes")
-    os.makedirs(lake_dir, exist_ok=True)
-    lake_name_path = os.path.normpath(os.path.join(lake_dir, 'lakes_name.json'))
     project_cache = request.app.state.project_cache.setdefault(project_name,{})
-    grid_functions.lake_generation(lake_dir, project_cache)
-    with open(lake_name_path, 'r') as f:
+    _, lake_name_path = grid_functions.lake_generation(project_cache)
+    with open(lake_name_path, 'r', encoding='utf-8') as f:
         data = json.load(f)
     name = body.get('name')
     result = data if name == '' else [x for x in data if name.lower() in x.lower()]
@@ -217,7 +209,7 @@ async def grid_creator(request: Request, user=Depends(functions.basic_auth)):
 def grid_ortho(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
         project_name, _ = functions.project_definer(body.get('projectName'), user)
-        project_cache = request.app.state.project_cache.setdefault(project_name)
+        project_cache = request.app.state.project_cache.get(project_name)
         if not project_cache:
             return JSONResponse({"status": "error", "message": "Project is not available in memory."}) 
         mk = project_cache.get('mk', None)
@@ -244,8 +236,7 @@ def grid_quality_check(request: Request, body: dict = Depends(functions.json_bod
         mk = project_cache.get('mk')
         if mk is None:
             return JSONResponse({"status": "error", "message": "No grid in memory. Generate or optimize a grid first."})
-        target, boundary_target = _ortho_limits(body)
-        report = grid_functions.grid_quality_report(mk, project_cache.get('mk_crs', "EPSG:4326"), target, boundary_target)
+        report = grid_functions.grid_quality_report(mk, project_cache.get('mk_crs', "EPSG:4326"))
         # Depth of the grid nodes: the interpolated nodes only live on the page, so they are sent with the request
         point_data, depth_values = body.get('gridPoints'), []
         if point_data and point_data.get('type'):
@@ -258,7 +249,8 @@ def grid_quality_check(request: Request, body: dict = Depends(functions.json_bod
         depth = grid_functions.check_depth_values(depth_values)
         if not depth["has_depth"]:
             depth["hint"] = ("Please interpolate the depth for the grid nodes (Interpolate) before saving the grid. "
-                "Otherwise the HYD simulation cannot be run correctly.")
+                "Otherwise the HYD simulation cannot be run correctly."
+            )
         report['depth'] = depth
         return JSONResponse({'status': 'ok', 'content': report})
     except Exception as e: functions.error('/grid_quality_check', e)
@@ -284,8 +276,8 @@ async def check_grid_optimization(request: Request, user=Depends(functions.basic
     if not info: 
         return JSONResponse({"status": "not_started", "progress": 0, "message": 'No optimization running.', "his": []})
     if info["status"] in ("finished", "stopped"):
-        response = {"status": "finished", "progress": 100, "message": info["message"], "his": info["history"], "grid": info["grid"],
-            "target": info.get("target"), "boundary_target": info.get("boundary_target"), "final_stats": info.get("final_stats")
+        response = {"status": "finished", "progress": 100, "message": info["message"], 
+            "his": info["history"], "grid": info["grid"], "final_stats": info.get("final_stats")
         }
         processes.pop(process_key, None)
         return JSONResponse(response)
@@ -293,22 +285,7 @@ async def check_grid_optimization(request: Request, user=Depends(functions.basic
         response = {"status": "failed", "progress": info["progress"], "message": info["message"], "his": []}
         processes.pop(process_key, None)
         return JSONResponse(response)
-    return JSONResponse({"status": info["status"], "progress": info["progress"], "message": info["message"], "his": info["history"],
-        "target": info.get("target"), "boundary_target": info.get("boundary_target")}
-    )
-
-def _ortho_limits(body: dict, strict: bool = False):
-    """(inner limit, boundary limit) sent by the page; each 0 < value < 1. Invalid -> default (0.02 / 0.05),
-    or ValueError when strict (the optimization must not silently use another limit than the one typed)."""
-    out = []
-    for name, default in (("orthoTarget", constants.ORTHO_DEFAULT_TARGET), ("orthoBoundaryTarget", constants.ORTHO_DEFAULT_BOUNDARY)):
-        try: value = float(body.get(name, default))
-        except (TypeError, ValueError): value = -1.0
-        if not 0 < value < 1:
-            if strict: raise ValueError("Orthogonality limits must be between 0 and 1 (e.g. 0.02 inside, 0.05 at the boundary).")
-            value = default
-        out.append(value)
-    return tuple(out)
+    return JSONResponse({"status": info["status"], "progress": info["progress"], "message": info["message"], "his": info["history"]})
 
 # Start a optimization
 @router.post("/start_grid_optimization")
@@ -348,8 +325,6 @@ async def start_grid_optimization(request: Request, user=Depends(functions.basic
                 if not (0 < level_from < level_to):
                     return JSONResponse({"status": "error", "message": 'Level range must satisfy 0 < From < To.'})
                 level_range = [level_from, level_to]
-            try: target, boundary_target = _ortho_limits(body, strict=True)
-            except ValueError as e: return JSONResponse({"status": "error", "message": str(e)})
             points = np.array(body.get('pointCollection'))
             gdf = gpd.GeoDataFrame(geometry=gpd.points_from_xy(points[:, 1], points[:, 0]), crs="EPSG:4326")
             utm_crs = gdf.estimate_utm_crs()
@@ -370,11 +345,10 @@ async def start_grid_optimization(request: Request, user=Depends(functions.basic
             # everything is valid: now mark it as running and start
             processes[process_key] = {
                 "status": "running", "progress": 0.0, "history": [], "grid": None,
-                "message": 'Preparing data for optimization ...', "stop": False,
-                "target": target, "boundary_target": boundary_target
+                "message": 'Preparing data for optimization ...', "stop": False
             }
             threading.Thread(target=grid_functions.run_grid_optimization, name=f"grid-opt:{process_key}", daemon=True,
-                args=(processes, process_key, iterations, polygon, params, project_cache, utm_crs_str, target, boundary_target)
+                args=(processes, process_key, iterations, polygon, params, project_cache, utm_crs_str)
             ).start()
         return JSONResponse({"status": "ok", "message": f"Grid optimization started."})
     except Exception as e: functions.error('/start_grid_optimization', e)
@@ -383,8 +357,7 @@ async def start_grid_optimization(request: Request, user=Depends(functions.basic
 def stop_grid_optimization(user=Depends(functions.basic_auth), body: dict = Depends(functions.json_body)):
     try:
         project_name, _ = functions.project_definer(body.get('projectName'), user)
-        process_key = f"{project_name}:grid_optimization"
-        info = processes.get(process_key)
+        info = processes.get(f"{project_name}:grid_optimization")
         if not info:
             return JSONResponse({"status": "error", "message": "No optimization running."})
         if info["status"] == "running":
@@ -449,7 +422,7 @@ def grid_saver(request: Request, body: dict = Depends(functions.json_body), user
             point_data['features'] if point_data['type'] == 'FeatureCollection' else [point_data], crs="EPSG:4326"
         )
         points['lat'], points['lon'] = points.geometry.y, points.geometry.x
-        project_cache = request.app.state.project_cache.setdefault(project_name)
+        project_cache = request.app.state.project_cache.get(project_name)
         if not project_cache: 
             return JSONResponse({"status": "error", "message": "Project is not available in memory."}) 
         grid_uds = project_cache.get('grid_uds')

@@ -153,8 +153,7 @@ export class Dashboard {
         this.renderSkeletons(); this.bindToolbar(); this.bindPanels(); this.weather.init();
         initAutoHints();     // truncated names (…) -> full hint on mouse-over
         window.addEventListener('resize', () => this.resize());
-        api('thresholds').then(t => { this.thresholds = t; }).catch(() => {});
-        return this.refresh();
+        return this.refresh();       // refresh() also loads the project's thresholds
     }
 
     renderSkeletons() {
@@ -243,23 +242,24 @@ export class Dashboard {
             if (a) this.focusAlert(a);
         });
     }
-
+    // alert thresholds of the current project (the defaults when the project has none of its own)
+    async loadThresholds() {
+        try { this.thresholds = await api('thresholds', { projectName: this.getProject() }); }
+        catch (e) { /* keep the old version */ }
+    }
     // data flow
     async refresh(force = false) {
         if (this.loading) return;
-        this.loading = true;
-        const btn = $('btn-refresh');
-        btn.classList.add('spinning');
+        this.loading = true; const btn = $('btn-refresh'); btn.classList.add('spinning');
         try {
             const catalog = await api('catalog', this.body());
             const changed = force || !this.catalog || catalog.version !== this.catalog.version || catalog.project !== this.catalog.project;
+            const projectChanged = !this.catalog || catalog.project !== this.catalog.project;
             this.catalog = catalog; this.loadWaqScenarios();
-            if (force) {   // Refresh / Reload thresholds / Save: fetch the new thresholds for the charts
-                try { 
-                    this.thresholds = await api('thresholds'); 
-                    this.weather.load(true)
-                } catch (e) { /* keep the old version */ }
-            } else this.weather.onProjectChanged();
+            // thresholds belong to the project: load them again after Refresh / Save and when another project is opened
+            if (force || projectChanged) await this.loadThresholds();
+            if (force) this.weather.load(true);
+            else this.weather.onProjectChanged();
             const [summary, alerts] = await Promise.all([api('summary', this.body()), api('alerts', this.body({ limit: 100 }))]);
             this.summary = summary; this.alerts = alerts.alerts || [];
             if (force) this.contextLoaded = false;       // Refresh -> re-read the base layers (files in 'others' may have just been added)
@@ -843,7 +843,7 @@ export class Dashboard {
         $('status-title').textContent = 'Water Quality Status';
         $('status-sub').textContent = 'Worst value in window vs. high limit';
         const rows = (s.quality || []).slice(0, 6);
-        if (!rows.length) { body.innerHTML = '<div class="empty-state">No thresholds match the WAQ substances.<br>Edit backend/src/dashboard_thresholds.json</div>'; return; }
+        if (!rows.length) { body.innerHTML = '<div class="empty-state">No thresholds match the WAQ substances.<br>Edit them in Settings → Alert thresholds</div>'; return; }
         body.innerHTML = rows.map(c => {
             const th = c.threshold || {};
             const medPos = th.direction === 'below' ? 100 * th.high / th.medium : 100 * th.medium / th.high;
@@ -903,7 +903,7 @@ export class Dashboard {
             <p style="margin:0 0 10px; color:var(--muted); font-size:12.5px">
                 ${this.filteredAlerts().length} alerts after filters · ${checks.length} checks for
                 ${fmtDate(this.summary?.window?.start, true)} – ${fmtDate(this.summary?.window?.end, true)}.
-                Thresholds: <code>backend/src/dashboard_thresholds.json</code>.</p>
+                Thresholds: ${this.thresholds?.source === 'project' ? 'this project' : 'defaults'} (Settings → Alert thresholds).</p>
             <table class="alert-table">
                 <thead><tr><th>Severity</th><th>Check</th><th>Worst value</th><th>% time &gt; medium</th><th>Location</th><th>Time</th></tr></thead>
                 <tbody>${checks.map(c => `

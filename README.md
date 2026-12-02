@@ -156,7 +156,7 @@ frontend/
 | Delft3D FM / D-Water Quality | Windows binaries in `backend/softs/` (`DELFT_PATH`) |
 | Wflow | `backend/softs/wflow 1.0.2/` (`WFLOW_PATH`, Windows build) |
 | WhiteboxTools | `backend/softs/whitebox/` (`WHITEBOX_DIR`) |
-| Lake database | `backend/src/lakes_database/lakes.shp` and `depth.shp` (used by Grid Generation). Not in git; ask the maintainers. |
+| Lake database | `backend/src/lakes_database/lakes.shp` and `depth.shp` (used by Grid Generation). Not in git; ask the maintainers. On first use the server converts them once into `backend/data/lakes_cache/` (`lakes.pkl`, `depth.pkl`, `lakes.json`, `lakes_name.json`), shared by all projects. After replacing the shapefiles, delete `backend/data/lakes_cache/`. |
 | Reverse proxy (production) | Caddy or Nginx with HTTPS |
 | Browser | A recent Chrome, Edge or Firefox |
 
@@ -470,7 +470,6 @@ backend/projects/<user>/<project>/
 │  ├─ config/layers_hyd.json     {"-1": "Average", "0": "Depth: -0.5 m (surface)", …}
 │  └─ movement/                  meta.json · frames.npy (T,3,Nv int16: u,v,depth) · mask.npy
 ├─ calibration/                   observations, overrides, baseline/, scenarios/<i>/, logs, Optuna results
-├─ lakes/                         lakes.json, lakes_name.json (grid generation)
 ├─ flows/<flow>/                  Wflow scenario: dem, hydro/, catchment/, forcing/, config.yml
 │  └─ wflow_model/
 │     ├─ run_default/output.nc   Wflow output
@@ -669,6 +668,7 @@ router there requires a signed-in user). If the route only reads results, add it
 | 413 *Upload too large* | Raise `MAX_UPLOAD_MB` (and the proxy limit). |
 | A data-download tool fails immediately | The external service URL (`NVE_URL`, `MET_ProstAPI_URL`, …) is not set. |
 | Grid Generation shows no lakes | `backend/src/lakes_database/` is missing. |
+| Lake list is outdated after replacing the shapefiles | Delete `backend/data/lakes_cache/`; it is rebuilt on the next request. |
 | Runs stay *waiting* | All solver cores or the user's job slots are busy (`SOLVER_CORE_BUDGET`, `MAX_JOBS_PER_USER`). |
 | Extra layer greyed out | Hover it to see the reason (no HYD map with `ucx/ucy`, non-WGS84 grid, no Wflow output). |
 | No particles visible | Open ⚙ and read the status line; for Wflow, run **Force rebuild** once. |
@@ -694,7 +694,8 @@ router there requires a signed-in user). If the route only reads results, add it
     DEM / stream / catchment processing, river clipping, lake database, calibration evaluation and
     comparison, `.hyd` / NetCDF / boundary reading, station lists from MET and NVE, Visualization vectors
     and thermocline, dashboard station series.
-  - National lake database loaded once per server (`data/lakes_cache/`) instead of once per project.
+  - National lake database and the lake lists (`lakes.json`, `lakes_name.json`) built once per server in
+    `data/lakes_cache/` instead of once per project; projects no longer get a `lakes/` folder.
   - `layerCounter` and `checkVariables` read each variable once with dask (about 4× and 3× faster on
     opening a project); the thermocline reads one cell column instead of the whole variable.
   - LRU caches for open datasets (`DatasetManager`, dashboard `_open`); larger thread pool; dask threads

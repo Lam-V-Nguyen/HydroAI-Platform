@@ -15,7 +15,7 @@ The Flow model / data download / calibration parts are NOT here - they are shown
 their own tools (Workspace) and can be added as separate dashboard modules later.
 """
 from __future__ import annotations
-import glob, json, math, os, traceback, shutil
+import glob, json, math, os, traceback, threading
 from datetime import datetime
 from pyproj import Transformer
 from functools import lru_cache
@@ -27,6 +27,7 @@ from services import constants
 SAMPLE_DIR = os.path.normpath(os.path.join(SOURCE_BACKEND, "samples"))
 FLOW_SAMPLE_DIR = os.path.normpath(os.path.join(SOURCE_BACKEND, "flow_samples"))
 THRESHOLD_PATH = os.path.normpath(os.path.join(SOURCE_BACKEND, "dashboard_thresholds.json"))
+_THRESHOLD_LOCK = threading.Lock()
 
 # Helpers
 def _layer_values(da, source, layer):
@@ -53,19 +54,38 @@ def _mtime(path: str) -> str | None:
     try: return datetime.fromtimestamp(os.path.getmtime(path)).strftime("%Y-%m-%dT%H:%M:%S")
     except Exception: return None
 
-@lru_cache(maxsize=1)
-def load_thresholds() -> dict:
-    try:
-        with open(THRESHOLD_PATH, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return {"substances": data.get("substances", {}), "physics": data.get("physics", {})}
+def project_threshold_path(project_name: str) -> str:
+    return os.path.join(project_dir(project_name), "others", constants.PROJECT_THRESHOLD_FILE)
+
+def _mtime_ns(path: str) -> int | None:
+    try: return os.stat(path).st_mtime_ns
+    except OSError: return None
+
+@lru_cache(maxsize=64)
+def _read_thresholds(path: str, mtime_ns: int | None) -> dict:     # mtime in the key: an edited file is read again
+    with open(path, "r", encoding="utf-8") as f: data = json.load(f)
+    return {"substances": data.get("substances", {}), "physics": data.get("physics", {})}
+
+def load_thresholds(project_name: str | None = None) -> dict:
+    """The project's thresholds (<project>/others/dashboard_thresholds.json) or, when it has none, the defaults.
+    'source' = 'project' | 'default'."""
+    if project_name:
+        path = project_threshold_path(project_name); m = _mtime_ns(path)
+        if m is not None:
+            try: return {**_read_thresholds(path, m), "source": "project"}
+            except Exception: traceback.print_exc()          # broken file -> fall back to the defaults
+    try: return {**_read_thresholds(THRESHOLD_PATH, _mtime_ns(THRESHOLD_PATH)), "source": "default"}
     except Exception:
         traceback.print_exc()
-        return {"substances": {}, "physics": {}}
+        return {"substances": {}, "physics": {}, "source": "default"}
 
-def reload_thresholds() -> dict:
-    load_thresholds.cache_clear()
-    return load_thresholds()
+def thresholds_version(project_name: str) -> str:
+    """Part of the summary cache key: saving / resetting a project's thresholds gives new checks and alerts."""
+    return f"{_mtime_ns(project_threshold_path(project_name))}-{_mtime_ns(THRESHOLD_PATH)}"
+
+def reload_thresholds(project_name: str | None = None) -> dict:
+    _read_thresholds.cache_clear()
+    return load_thresholds(project_name)
 
 def validate_thresholds(data: dict) -> tuple[dict, list[str]]:
     """Validate & normalise {'substances': {...}, 'physics': {...}} before writing the file."""
@@ -92,21 +112,24 @@ def validate_thresholds(data: dict) -> tuple[dict, list[str]]:
     if missing: errors.append(f"physics: missing {', '.join(sorted(missing))}")
     return clean, errors
 
-def save_thresholds(data: dict) -> dict:
-    """Overwrite dashboard_thresholds.json (keeps '_comment', .bak backup) and reload. ValueError if the data is invalid."""
+def save_thresholds(project_name: str, data: dict) -> dict:
+    """Save the thresholds of ONE project (<project>/others/dashboard_thresholds.json). ValueError if the data is invalid."""
     clean, errors = validate_thresholds(data)
     if errors: raise ValueError("; ".join(errors))
-    comment = None
-    if os.path.exists(THRESHOLD_PATH):
-        try:
-            with open(THRESHOLD_PATH, "r", encoding="utf-8") as f: comment = json.load(f).get("_comment")
-        except Exception: pass
-        shutil.copy2(THRESHOLD_PATH, THRESHOLD_PATH + ".bak")
-    out = ({"_comment": comment} if comment else {}) | clean
-    tmp = THRESHOLD_PATH + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f: json.dump(out, f, ensure_ascii=False, indent=4)
-    os.replace(tmp, THRESHOLD_PATH)     # atomic write: never leaves a half-written file
-    return reload_thresholds()
+    path = project_threshold_path(project_name)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with _THRESHOLD_LOCK:
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f: json.dump(clean, f, ensure_ascii=False, indent=4)
+        os.replace(tmp, path)           # atomic write: never leaves a half-written file
+    return load_thresholds(project_name)
+
+def reset_thresholds(project_name: str) -> dict:
+    """Delete the project's own thresholds -> the project uses the defaults again."""
+    path = project_threshold_path(project_name)
+    with _THRESHOLD_LOCK:
+        if os.path.exists(path): os.remove(path)
+    return load_thresholds(project_name)
 
 def classify(value, rule: dict) -> str:
     if value is None or rule is None: return "info"
@@ -118,7 +141,8 @@ def classify(value, rule: dict) -> str:
     if value > rule["medium"]: return "medium"
     return "low"
 
-def find_rule(name: str) -> dict | None:
+def find_rule(name: str, subs: dict | None = None) -> dict | None:
+    if subs is None: subs = load_thresholds()["substances"]
     subs = load_thresholds()["substances"]
     key = name.replace("mesh2d_2d_", "").replace("mesh2d_", "")
     if key in subs: return subs[key]
@@ -272,7 +296,7 @@ def hyd_stats(pr: ProjectResults, start, end) -> dict:
         if s is not None: out["surface_salinity"] = _round(np.nanmean(s[-1]), 3)
     return out
 
-def waq_checks(pr: ProjectResults, start, end) -> list[dict]:
+def waq_checks(pr: ProjectResults, start, end, thresholds: dict | None = None) -> list[dict]:
     """Each substance has threshold: the worst value in the slide window, station, time, % above threshold"""
     ds = pr.ds("waq_his")
     if ds is None: return []
@@ -280,10 +304,10 @@ def waq_checks(pr: ProjectResults, start, end) -> list[dict]:
     if "station_name" in ds.variables:
         decoded = _decode(ds["station_name"].values)
         if decoded is not None: names = list(decoded)
-    checks = []
+    subs, checks = (thresholds or load_thresholds())["substances"], []
     for var in ds.data_vars:
         var_name = str(var)
-        rule = find_rule(var_name)
+        rule = find_rule(var_name, subs)
         if rule is None: continue
         da, tt = _his_window(pr, "waq", var_name, start, end)
         if da is None or tt is None: continue
@@ -315,8 +339,8 @@ def waq_checks(pr: ProjectResults, start, end) -> list[dict]:
         })
     return checks
 
-def physics_checks(stats: dict) -> list[dict]:
-    phys, out = load_thresholds()["physics"], []
+def physics_checks(stats: dict, thresholds: dict | None = None) -> list[dict]:
+    phys, out = (thresholds or load_thresholds())["physics"], []
     t = stats.get("max_surface_temperature")
     if t is not None and "surface_temperature" in phys:
         rule = phys["surface_temperature"]
@@ -405,7 +429,8 @@ def summarize(project_name: str, end: str | None, period: str | None) -> dict:
     times = pr.times("hyd") if pr.has_hyd else pr.times("waq")
     start, end_ts, days = resolve_window(times, end, period)
     stats = hyd_stats(pr, start, end_ts) if pr.has_hyd else {}
-    checks = waq_checks(pr, start, end_ts) + physics_checks(stats)
+    thresholds = load_thresholds(project_name)              # this project's thresholds (or the defaults)
+    checks = waq_checks(pr, start, end_ts, thresholds) + physics_checks(stats, thresholds)
     if not pr.has_waq:
         checks.append({"source": "model", "key": "no_waq", "label": "No WAQ results", "unit": "", 
             "category": "Model", "value": None, "location": "Project", "time": None, "severity": "info",

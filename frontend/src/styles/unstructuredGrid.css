@@ -25,8 +25,7 @@ body {
   gap: 5px; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); 
 }
 .group-container h3 { 
-  text-align: center;
-  margin: 0 0 5px 0; font-size: 18px; color: #e9ec09;
+  text-align: center; margin: 0 0 5px 0; font-size: 18px; color: #e9ec09;
 }
 .button-grid {
   padding: 10px 20px; font-size: 14px;
@@ -34,8 +33,7 @@ body {
 }
 
 .data-source, .table-header {
-  display: flex; align-items: center; 
-  justify-content: center; margin: 10px 0 5px 0;
+  display: flex; align-items: center; justify-content: center; margin-bottom: 10px;
   font-size: 20px; font-weight: bold; 
 }
 .data-source label { margin-right: 10px; }
@@ -105,8 +103,9 @@ body {
   width: auto; box-sizing: border-box; text-align: center; margin: 0;
 }
 .checkbox-item input[type="text"], .checkbox-item input[type="number"] {
-  width: 100px; box-sizing: border-box; text-align: center;
+  width: 80px; box-sizing: border-box; text-align: center;
 }
+.checkbox-item span { width: auto; text-align: left; }
 .single-line {
   display: flex; align-items: center; gap: 40px; padding: 10px;
 }
@@ -155,7 +154,7 @@ body {
   text-align: center; font-size: 14px;
 }
 #myChart-grid { 
-  flex: 1; border-radius: 10px; margin-top: 10px;
+  flex: 1; border-radius: 10px; margin-top: 0;
   background-color: rgb(175, 179, 184);
 }
 
