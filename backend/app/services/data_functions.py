@@ -806,13 +806,30 @@ async def renew_redis_lock(lock, ttl=120, interval=30):
         try: await lock.extend(ttl, replace_ttl=True)
         except Exception: return False
 
+def _write_forcing_meta(meta_path:str, times_utc, time_zone:str, interval:str) -> dict:
+    """weather_forcing.json = period (local time) + interval of weather_forcing.nc; read by /flow_project.
+    Same file and format as the download (weather_functions._write_forcing_meta)."""
+    t = pd.DatetimeIndex(times_utc)
+    t = t.tz_localize("UTC") if t.tz is None else t.tz_convert("UTC")
+    if time_zone: t = t.tz_convert(time_zone)
+    t = t.tz_localize(None)
+    meta = {"start": f"{t[0]:%Y-%m-%d %H:%M:%S}", "end": f"{t[-1]:%Y-%m-%d %H:%M:%S}", "interval": interval}
+    tmp = meta_path + ".part"
+    with open(tmp, "w", encoding="utf-8") as f: json.dump(meta, f)
+    os.replace(tmp, meta_path)
+    return meta
+
 def write_forcing(directory:str, start:str, end:str, time_zone:str, interval:str, df:pd.DataFrame):
     forcing_dir = os.path.normpath(os.path.join(directory, 'forcing'))
     raw_path = os.path.normpath(os.path.join(directory, 'raw', 'dtm_raw.tif'))
+    out_path = os.path.join(forcing_dir, "weather_forcing.nc")
+    meta_path = os.path.splitext(out_path)[0] + ".json"
+    tmp_path = out_path + ".part"
     try:
         if not os.path.exists(raw_path):
             return {'status': 'error', 'message': "Cannot find terrain data. Please process terrain first."}
-        if os.path.exists(forcing_dir): functions.safe_remove(forcing_dir)
+        # Keep the folder: weather_forcing.nc / .json are replaced only after the new file has been written,
+        # so a failed upload never leaves the scenario without forcing (or with a .json that does not match the .nc)
         os.makedirs(forcing_dir, exist_ok=True)
         forcing = {'start': start, 'end': end, 'interval': interval}
         forcing_path = os.path.join(forcing_dir, 'forcing.json')
@@ -825,11 +842,17 @@ def write_forcing(directory:str, start:str, end:str, time_zone:str, interval:str
         invalid_count = int(invalid_mask.sum())
         if invalid_count:
             error_rows = df.loc[invalid_mask].to_csv(index=False, header=False, sep=',', lineterminator='\n')
-            return {'status': 'error', 'message': f"WARNING: Removed {invalid_count} rows with invalid timestamps.n\n\n{error_rows}"}
+            return {'status': 'error', 'message': f"{invalid_count} rows have invalid timestamps:\n\n{error_rows}"}
         df = df.loc[df["Time"].notna()].copy()
         if df.empty:
             return {"status": "error", "message": "No valid timestamps remain after datetime conversion."}
         df = df.set_index("Time"); df.index.name = "Time"; df = df.sort_index()
+        # Only the period chosen by the user (local time -> UTC, like the data)
+        t0 = pd.Timestamp(functions.local_to_utc(pd.Timestamp(start).to_pydatetime(), time_zone))
+        t1 = pd.Timestamp(functions.local_to_utc(pd.Timestamp(end).to_pydatetime(), time_zone))
+        if t1 < t0: return {"status": "error", "message": "The end time is before the start time."}
+        df = df.loc[(df.index >= t0) & (df.index <= t1)]
+        if df.empty: return {"status": "error", "message": f"The CSV file has no data between {start} and {end}."}
         required_columns = ["Precipitation (mm)", "Temperature (°C)", "Shortwave Radiation (W/m²)",
             "Longwave Radiation (W/m²)", "Wind Speed (m/s)", "Pressure (hPa)"]
         missing_columns = [col for col in required_columns if col not in df.columns]
@@ -838,7 +861,6 @@ def write_forcing(directory:str, start:str, end:str, time_zone:str, interval:str
         precip_col = "Precipitation (mm)"    
         for col in df.columns: df[col] = pd.to_numeric(df[col], errors="coerce")
         if df.index.has_duplicates: df = df.groupby(level=0).mean(numeric_only=True).sort_index()
-        if precip_col in df.columns: precip = df[precip_col].resample(interval).sum(min_count=1)
         resampled = df.resample(interval).asfreq()
         resampled = resampled.loc[resampled.index.notna()].copy()
         resampled = resampled.sort_index()
@@ -855,7 +877,7 @@ def write_forcing(directory:str, start:str, end:str, time_zone:str, interval:str
         df = resampled.ffill().bfill().reset_index()
         # Create forcing nc file
         time = pd.to_datetime(df['Time'], utc=True).dt.tz_localize(None).to_numpy(dtype=np.datetime64)
-        out_path, datasets = os.path.normpath(os.path.join(forcing_dir, "weather_forcing.nc")), {}
+        datasets = {}
         with rasterio.open(raw_path) as src:
             dem_array, crs = src.read(1), src.crs
             transform, nodata = src.transform, src.nodata
@@ -893,9 +915,19 @@ def write_forcing(directory:str, start:str, end:str, time_zone:str, interval:str
             } for var in ds_final.data_vars
         }
         ds_final = ds_final.chunk({"time": 1, "y": chunksizes[1], "x": chunksizes[2]})
-        ds_final.to_netcdf(out_path, engine='netcdf4', encoding=encoding)
-        return {"status": "completed", "message": "Weather forcing data saved successfully."}
+        if os.path.exists(tmp_path): os.remove(tmp_path)
+        ds_final.to_netcdf(tmp_path, engine='netcdf4', encoding=encoding)
+        os.replace(tmp_path, out_path)                     # the new forcing replaces the old one in one step
+        meta = _write_forcing_meta(meta_path, df['Time'], time_zone, interval)
+        legacy = os.path.join(forcing_dir, 'forcing.json')  # written by older versions, never read
+        if os.path.exists(legacy): os.remove(legacy)
+        return {"status": "completed", "message": f"Weather forcing data saved successfully "
+            f"({meta['start']} -> {meta['end']}, {len(df)} steps of {interval})."}
     except Exception as e: functions.error('/write_forcing', e)
+    finally:
+        if os.path.exists(tmp_path):
+            try: os.remove(tmp_path)
+            except OSError: pass
 
 def fill_point_gaps(df):
     df = df.astype("float64")
