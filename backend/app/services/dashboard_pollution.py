@@ -71,8 +71,7 @@ def _volume_like(ds, da, tidx):
     return None
 
 def _waq_conc(pr: ProjectResults, name: str, layer: str, tidx, n_waq: int):
-    ds = pr.ds("waq_map")
-    da = ds[name]
+    ds = pr.ds("waq_map"); da = ds[name]
     ld = layer_dim(da, exclude=[d for d in (time_dim(da), face_dim(da)) if d])
     layered = bool(ld) and ld in da.dims
     if layer == "max":
@@ -140,8 +139,7 @@ def _waq_layer_labels(pr: ProjectResults, n_waq: int) -> list[str]:
             z = _waq_sigma_fracs(pr, n_waq) * h if h else None
         if z is not None:
             return [f"Layer {k + 1}" + (" (surface)" if k == 0 else " (deepest)" if k == n_waq - 1 else "")
-                + f" · ≈ {round(float(d), 1):g} m deep" for k, d in enumerate(z)
-            ]
+                + f" · ≈ {round(float(d), 1):g} m deep" for k, d in enumerate(z)]
     fracs, h = _waq_sigma_fracs(pr, n_waq), _max_water_depth(pr)
     out = []
     for k, f in enumerate(fracs):
@@ -162,13 +160,11 @@ def pollution_status(project: str) -> dict:
         return {"available": False, "ready": False, "reason": "The WAQ map file has no substance on the model grid."}
     vel = _velocity_vars(pr.ds("hyd_map"), "layer") is not None
     return {"available": True, "ready": True, "has_velocity": vel,
-        "reason": None if vel else "HYD map has no velocities (mesh2d_ucx/ucy): only concentrations are shown."
-    }
+        "reason": None if vel else "HYD map has no velocities (mesh2d_ucx/ucy): only concentrations are shown."}
 
 def _particle_grid(pr: ProjectResults) -> dict:
     """Regular lon/lat grid covering the domain + the computational cell containing each cell centre (for particles)."""
-    mesh = pr.mesh()
-    path = pr.paths.get(mesh["source"]) if mesh else None
+    mesh = pr.mesh(); path = pr.paths.get(mesh["source"]) if mesh else None
     key = f"{path}|{_mtime(path)}"
     with _GUARD:
         if key in _GRID_CACHE: return _GRID_CACHE[key]
@@ -192,8 +188,7 @@ def _particle_grid(pr: ProjectResults) -> dict:
     face_of[p_idx] = np.asarray(faces, np.int64)[t_idx]
     cells = np.nonzero(face_of >= 0)[0]
     out = {"grid": {"nx": nx, "ny": ny, "lon0": float(lon0), "lat0": float(lat0), 
-        "dlon": float(dlon), "dlat": float(dlat)}, "cells": cells.tolist(), "cell_face": face_of[cells].tolist()
-    }
+        "dlon": float(dlon), "dlat": float(dlat)}, "cells": cells.tolist(), "cell_face": face_of[cells].tolist()}
     with _GUARD: _GRID_CACHE[key] = out
     return out
 
@@ -207,11 +202,9 @@ def pollution_init(project: str) -> dict:
     if n_waq > 1:
         layers += [(str(k), v) for k, v in enumerate(_waq_layer_labels(pr, n_waq))]
     substances = [{"name": v["name"], "label": v["label"], "unit": v["unit"], "layered": v["layered"]}
-        for v in pr.map_variables("waq")
-    ]
+        for v in pr.map_variables("waq")]
     return {"substances": substances, "layers": layers, "n_layers": n_waq,
-        "times": [_iso(t) for t in pr.times("waq")], "has_velocity": st["has_velocity"], **_particle_grid(pr)
-    }
+        "times": [_iso(t) for t in pr.times("waq")], "has_velocity": st["has_velocity"], **_particle_grid(pr)}
 
 # Fixed scales over the whole simulation
 def _steps(n: int) -> np.ndarray:
@@ -263,10 +256,8 @@ def pollution_frame(project: str, name: str, layer: str, when) -> dict:
     th = pr.time_index("hyd", t_waq)
     u, v = _hyd_velocity(pr, layer, th, n_waq)
     out = {"name": name, **var_meta("waq", name), "layer": layer, "time": _iso(t_waq), "index": int(tw),
-        "conc": _b64(conc), "cmax": _conc_max(pr, name, layer, n_waq), "n_faces": int(conc.size)
-    }
+        "conc": _b64(conc), "cmax": _conc_max(pr, name, layer, n_waq), "n_faces": int(conc.size)}
     if u is not None:
         out.update({"hyd_time": _iso(pr.times("hyd")[th]), "u": _b64(u.ravel()), 
-            "v": _b64(v.ravel()), "speed_max": _speed_max(pr, layer, n_waq)
-        })
+            "v": _b64(v.ravel()), "speed_max": _speed_max(pr, layer, n_waq)})
     return out

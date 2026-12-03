@@ -120,7 +120,7 @@ HIS_TO_MAP = {"temperature": "mesh2d_tem1", "salinity": "mesh2d_sa1", "velocity_
     "mesh2d_ucmag", "waterlevel": "mesh2d_s1", "Contaminant": "mesh2d_Contaminant"}
 CACHE_TTL = 300  # seconds
 SOURCE_MIN_DEPTH, SOURCE_MAX_SNAP = 1.0, 200.0         # source point: min. cell depth (m), max. snap distance (m)
-
+GRID_MIN_DEPTH = 0.5                                   # min. node depth (m) when saving the grid; 0 = off
 
 # ----------------------------------------------------------------------------------------------
 # Observation quality control – raw data, before interpolation to the selected depths.
@@ -180,6 +180,8 @@ NVE_THEMES = {"windSpeed10m1h": "Wind Speed_10m (m/s)", "windDirection10m1h": "W
 NVE_WATER_TEMP, NVE_AIR_TEMP = "1003", "17"          # HydAPI parameters: water / air temperature
 WATER_TEMP_COL, AIR_TEMP_COL = "Water Temperature (°C)", "Air Temperature (°C)"
 WATER_TEMP_WINDOW_DAYS, WATER_TEMP_MAX_GAP_H = 5, 24  # air->water running mean (days); gaps in 1003 filled by interpolation (h)
+WATER_TEMP_MIN = 0.5    # °C: floor of the estimated stream temperature (melt water is slightly above 0 °C)
+
 
 # Flow
 VIEW_DIR, FORMAT, LAYER_SEP, M_PER_DEG = "viewer", 1, "__layer", 111_320.0

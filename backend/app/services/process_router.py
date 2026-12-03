@@ -16,20 +16,16 @@ async def get_github_latest_commit(branch: str = Query(default="main")):
     token = os.getenv("GITHUB_TOKEN")
     username = os.getenv("GITHUB_OWNER", "Lam-V-Nguyen")
     repo = os.getenv("GITHUB_REPO", "HydroAI-Platform")
-    if not token:
-        raise HTTPException(status_code=500, detail="GitHub token is not configured")
+    if not token: raise HTTPException(status_code=500, detail="GitHub token is not configured")
     url = (f"https://api.github.com/repos/{username}/{repo}/commits")
-    headers = {
-        "Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}", "X-GitHub-Api-Version": "2022-11-28"
-    }
+    headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}", 
+        "X-GitHub-Api-Version": "2022-11-28"}
     params = {"sha": branch, "per_page": 1}
     try:
         async with httpx.AsyncClient(timeout=15) as client:
             response = await client.get(url, headers=headers, params=params)
         if response.status_code != 200:
-            raise HTTPException(
-                status_code=response.status_code, detail="Unable to retrieve GitHub commit"
-            )
+            raise HTTPException(status_code=response.status_code, detail="Unable to retrieve GitHub commit")
         data = response.json()
         if not data: return {"date": None, "branch": branch}
         return {"date": data[0]["commit"]["committer"]["date"], "branch": branch, "sha": data[0]["sha"]}
@@ -112,14 +108,12 @@ def upload_grid(file: UploadFile, project_name: str, fileName: str):
         else:                                                            # no MDU yet: only replace the file
             os.replace(tmp_path, os.path.join(input_dir, file_name))
             result = {"grid": file_name, "old_grid": None,
-                "deleted": grid_functions.remove_old_grid_files(input_dir, keep_file=file_name)
-            }
+                "deleted": grid_functions.remove_old_grid_files(input_dir, keep_file=file_name)}
         message = f"Grid '{file_name}' uploaded successfully."
         if result["deleted"]: message += f"\nRemoved old grid file(s): {', '.join(result['deleted'])}."
         if info["small_links"]:
             message += (f"\n\nWarning: the grid has {info['small_links']} small flow link(s). D-Flow FM will stop on them; "
-                "You will be asked to repair the grid when the HYD simulation fails, or use 'Check Grid' while processing the grid."
-            )
+                "You will be asked to repair the grid when the HYD simulation fails, or use 'Check Grid' while processing the grid.")
         if not depth["has_depth"]: message += f"\n\nWarning: {depth['message']}\n{grid_functions.DEPTH_MISSING_HINT}"
         return JSONResponse({"status": "ok", "message": message, "content": {**result, **info}})
     except Exception as e: functions.error('/upload_data', e)
@@ -155,9 +149,7 @@ def _process_internal_sync(query: str, key: str, raw, project_cache, project_nam
         data = json.loads(temp.to_json())
     elif key == '_in-situ':
         name, station_id, typ = query.split('*')
-        temp = functions.selectInsitu(
-            project_cache.get("hyd_his"), project_cache.get("hyd_map"), name, station_id, typ, time_zone
-        )
+        temp = functions.selectInsitu(project_cache.get("hyd_his"), project_cache.get("hyd_map"), name, station_id, typ, time_zone)
         data = { 'columns': temp.columns.tolist(), 'rows': temp.values.tolist() }
     elif key == 'substance_check':
         substance = msgpack.unpackb(raw, raw=False)[query]
@@ -166,9 +158,7 @@ def _process_internal_sync(query: str, key: str, raw, project_cache, project_nam
             message = functions.valueToKeyConverter(data)
         else: data, message = None, f"No substance defined."
     elif key == 'substance':
-        temp = functions.timeseriesCreator(
-            project_cache.get("waq_his"), query, time_zone, 'nTimesDlwq'
-        )
+        temp = functions.timeseriesCreator(project_cache.get("waq_his"), query, time_zone, 'nTimesDlwq')
         data = { 'columns': temp.columns.tolist(), 'rows': temp.values.tolist() }
     elif key == 'static':
         # Create static data for map
@@ -183,12 +173,11 @@ def _process_internal_sync(query: str, key: str, raw, project_cache, project_nam
         features = [{ "type": "Feature", "properties": {"index": idx}, 
             "geometry": mapping(row['geometry'])} for idx, row in grid.iterrows()]
         data = { 'meshes': { 'type': 'FeatureCollection', 'features': features }, 'values': values.tolist(),
-            'min_max': [fnm(np.nanmin(values)).tolist(), fnm(np.nanmax(values)).tolist()]
-        }
+            'min_max': [fnm(np.nanmin(values)).tolist(), fnm(np.nanmax(values)).tolist()]}
     else:
         # Create time series data
         temp = functions.timeseriesCreator(project_cache.get("hyd_his"), key, time_zone)
-        data = { 'columns': temp.columns.tolist(), 'rows': temp.values.tolist() }
+        data = {'columns': temp.columns.tolist(), 'rows': temp.values.tolist()}
     return message, data
 
 @router.post("/process_data")
@@ -201,9 +190,7 @@ async def process_data(request: Request, user=Depends(functions.basic_auth)):
         project_cache = request.app.state.project_cache.setdefault(functions.cache_key(project_name))
         lock, time_zone = redis.lock(f"{project_name}:{key}", timeout=10), body.get('timeZone')
         async with lock:
-            message, data = await process_internal(
-                query, key, redis, project_cache, project_name, time_zone
-            )
+            message, data = await process_internal(query, key, redis, project_cache, project_name, time_zone)
             if data is None: return JSONResponse({'status': 'error', 'message': message})
             return JSONResponse({'content': data, 'status': 'ok', 'message': message})
     except Exception as e: functions.error('/process_data', e)
@@ -263,8 +250,7 @@ def _layer_min_max(a, is_hyd: bool, order=None, label: str = "") -> tuple[float,
     vmin, vmax = float(np.nanmin(v)), float(np.nanmax(v))
     loc = np.unravel_index(int(np.nanargmax(v)), v.shape)
     print(f"[visualization] {label}: min={vmin:.4g}, max={vmax:.4g} at time step {loc[0] if v.ndim > 1 else '-'}"
-        f" / map cell {loc[-1]} ({v.shape[0] if v.ndim > 1 else 1} steps, {v.shape[-1]} cells)", flush=True
-    )
+        f" / map cell {loc[-1]} ({v.shape[0] if v.ndim > 1 else 1} steps, {v.shape[-1]} cells)", flush=True)
     if not is_hyd and vmin < 0 and abs(vmin) <= 1e-3 * max(abs(vmax), 1e-12): vmin = 0.0
     return vmin, vmax
 
@@ -273,8 +259,7 @@ def _layer_view(data_ds, var, name: str, is_hyd: bool, value_type: str, row_idx:
     HYD variables are (time, cells, layers), WAQ variables (time, layers, cells).
     WAQ on a z-layer grid: layers below the bed of a shallow cell are inactive (volume 0) and hold 0.0.
     They are masked (NaN = not drawn) and left out of the depth average."""
-    if is_hyd:
-        return var.mean(dim=var.dims[2], skipna=True) if value_type == 'Average' else var[:, :, row_idx]
+    if is_hyd: return var.mean(dim=var.dims[2], skipna=True) if value_type == 'Average' else var[:, :, row_idx]
     vol = data_ds['mesh2d_volume'] if 'mesh2d_volume' in data_ds else None
     if vol is not None and vol.dims != var.dims: vol = None
     if value_type == 'Average':
@@ -356,8 +341,7 @@ async def load_general_dynamic(request: Request, user=Depends(functions.basic_au
             if order is not None: new_arr = new_arr[order]
             data = {'values': functions.encode_array(fmt(new_arr)), 'n_cells': len(grid), 'min_max': [
                     fmt(np.float64(vmin)).tolist(), fmt(np.float64(vmax)).tolist()
-                ], 'timestamps': _local_timestamps(project_cache, data_ds, time_column, time_zone)
-            }
+                ], 'timestamps': _local_timestamps(project_cache, data_ds, time_column, time_zone)}
             if body.get('withMesh', True):               # the browser keeps the mesh: sent only when it has none
                 data['meshes'] = await asyncio.to_thread(_grid_features, project_cache)
         else: # Update value of polygons: read ONE time step

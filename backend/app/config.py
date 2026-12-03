@@ -1,6 +1,5 @@
 """
-Platform configuration – read from environment variables / the .env file (see deploy/.env.example).
-
+Platform configuration
 ENV=development : local machine (http://localhost:8000, cookies do not require HTTPS)
 ENV=production  : real server behind an HTTPS reverse proxy (Caddy / Nginx) – SECRET_KEY, PUBLIC_URL and Redis are required
 All default paths derive from PROJECT_DES (repository root); each one can be overridden.
@@ -16,7 +15,7 @@ def _env(name: str, default=None, required: bool = False):
     v = os.getenv(name)
     v = v.strip() if isinstance(v, str) else v
     if not v:
-        if required: raise RuntimeError(f"Environment variable {name} is not set (see deploy/.env.example).")
+        if required: raise RuntimeError(f"Environment variable '{name}' is not set.")
         return default
     return v
 
@@ -87,6 +86,10 @@ ALLOWED_HOSTS = _hosts or ([urlparse(PUBLIC_URL).hostname, "localhost", "127.0.0
 # Send error details to the browser? (production: generic message + error id only; details go to the log)
 SHOW_ERROR_DETAILS = _bool("SHOW_ERROR_DETAILS", not IS_PROD)
 SELF_REGISTRATION = _bool("SELF_REGISTRATION", True)
+# Role of NEW accounts (self-registration, and invitations that do not choose a role): 'viewer' = read only.
+# Administrators raise the role on the /admin page when a user needs to create, change or run models.
+DEFAULT_ROLE = (_env("DEFAULT_ROLE", "viewer") or "viewer").lower()
+if DEFAULT_ROLE not in ("viewer", "user"): raise RuntimeError("DEFAULT_ROLE must be 'viewer' or 'user'")
 # Sample projects visible to EVERY signed-in user, read only (administrators may edit them).
 # Folders directly under PROJECT_ROOT (e.g. PROJECT_ROOT/demo), referenced as "public:<name>".
 PUBLIC_PROJECTS = [p.strip() for p in (_env("PUBLIC_PROJECTS", "demo") or "").split(",") if p.strip()]       # "Request access" button (account waits for admin approval)
@@ -108,6 +111,10 @@ SMTP_FROM = _env("SMTP_FROM", SMTP_USER or "no-reply@localhost")
 SMTP_TLS = _bool("SMTP_TLS", True)                          # STARTTLS (port 587)
 SMTP_SSL = _bool("SMTP_SSL", False)                         # implicit SSL (port 465)
 ADMIN_EMAILS = [e.strip() for e in (_env("ADMIN_EMAILS", "") or "").split(",") if e.strip()]
+# Who viewers contact to get more rights (shown in the app and in e-mails). Empty = the first ADMIN_EMAILS address.
+SUPPORT_CONTACT = _env("SUPPORT_CONTACT") or (ADMIN_EMAILS[0] if ADMIN_EMAILS else "")
+ROLE_UPGRADE_HINT = ("Your account is a viewer (read only): you can look at results but not create, change or run models. "
+    "Contact the developer" + (f" ({SUPPORT_CONTACT})" if SUPPORT_CONTACT else "") + " to change your role.")
 
 # ============== Redis ================
 REDIS_URL = _env("REDIS_URL", "redis://localhost:6379/0")

@@ -14,7 +14,8 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi import HTTPException
 from config import (PROJECT_ROOT, COOKIE_NAME, COOKIE_SECURE, SESSION_HOURS, SESSION_MAX_DAYS, 
-    PUBLIC_URL, SOURCE_FRONTEND, INVITE_HOURS, RESET_HOURS, SELF_REGISTRATION, ADMIN_EMAILS, USER_QUOTA_GB)
+    PUBLIC_URL, SOURCE_FRONTEND, INVITE_HOURS, RESET_HOURS, SELF_REGISTRATION, ADMIN_EMAILS, USER_QUOTA_GB,
+    DEFAULT_ROLE, SUPPORT_CONTACT, ROLE_UPGRADE_HINT)
 from services import auth_store as store, mailer, constants, storage
 from services.functions import current_user, require_admin, split_project_ref, SHARE_SEP, PUBLIC_OWNER
 
@@ -35,8 +36,7 @@ async def _json(request: Request) -> dict:
 
 def _set_cookie(resp, token: str):
     resp.set_cookie(COOKIE_NAME, token, max_age=SESSION_MAX_DAYS * 86400, httponly=True, 
-        secure=COOKIE_SECURE, samesite="lax", path="/"
-    )
+        secure=COOKIE_SECURE, samesite="lax", path="/")
 
 def _link(kind: str, token: str) -> str:
     return f"{PUBLIC_URL}/login?{kind}={token}"
@@ -93,7 +93,9 @@ async def auth_logout(request: Request):
 def auth_me(request: Request):
     user = current_user(request)
     if user is None: return _fail("Not authenticated", 401)
-    return _ok(user=user.public(), session_hours=SESSION_HOURS)
+    # role_hint: shown as a notice in the app for viewer accounts (how to get more rights)
+    return _ok(user=user.public(), session_hours=SESSION_HOURS, support_contact=SUPPORT_CONTACT,
+        role_hint=ROLE_UPGRADE_HINT if user.role == "viewer" else None)
 
 @router.get("/auth/storage")
 def auth_storage(request: Request):
@@ -123,15 +125,18 @@ def auth_request_access(request: Request, body: dict = Depends(_json)):
         if not store.check_email(body.get("email")): raise store.AuthError("E-mail is required")
         if not body.get("password"): raise store.AuthError("Choose a password")
         user = store.create_user(body.get("username", ""), email=body.get("email"), password=body.get("password"),
-            role="user", status="pending", full_name=body.get("full_name", ""),
-            organisation=body.get("organisation", ""), note=body.get("note", "")
-        )
+            role=DEFAULT_ROLE, status="pending", full_name=body.get("full_name", ""),
+            organisation=body.get("organisation", ""), note=body.get("note", ""))
     except store.AuthError as e: return _fail(str(e))
     store.audit("access_requested", target=user.username, ip=_ip(request))
     admins = ADMIN_EMAILS or [u["email"] for u in store.list_users() if u["role"] == "admin" and u["email"]]
     mailer.send(admins, f"Access request: {user.username}", mailer.access_request_text(
         user.username, user.email or "", user.full_name, user.organisation, body.get("note", "")))
-    return _ok(message="Request received. You will get an e-mail when an administrator has approved your account.")
+    msg = "Request received. You will get an e-mail when an administrator has approved your account."
+    if DEFAULT_ROLE == "viewer":
+        msg += (" New accounts start as viewer (read only). Contact the developer"
+            + (f" ({SUPPORT_CONTACT})" if SUPPORT_CONTACT else "") + " to change your role if you need more rights.")
+    return _ok(message=msg)
 
 @router.post("/auth/forgot")
 def auth_forgot(request: Request, body: dict = Depends(_json)):
@@ -142,8 +147,7 @@ def auth_forgot(request: Request, body: dict = Depends(_json)):
     if user and user.email and user.status in ("active", "invited"):
         token = store.issue_token(user, "reset")
         sent = mailer.send(user.email, "Reset your password",
-            mailer.reset_text(user.full_name, user.username, _link("reset", token), RESET_HOURS)
-        )
+            mailer.reset_text(user.full_name, user.username, _link("reset", token), RESET_HOURS))
         store.audit("reset_requested", target=user.username, detail=f"mailed={sent}", ip=_ip(request))
     if not mailer.enabled(): msg += " (E-mail is not configured on this server – ask the administrator for a reset link.)"
     return _ok(message=msg)
@@ -168,11 +172,10 @@ def auth_set_password(request: Request, body: dict = Depends(_json)):
 
 #  administration
 @router.get("/auth/admin/users")
-def admin_users(admin: str = Depends(require_admin)):
+def admin_users():
     users = store.list_users()
     for u in users: u["storage"] = storage.status(u["username"], u.get("role") == "admin")
-    return _ok(users=users, mail_enabled=mailer.enabled(), roles=constants.ROLES, statuses=constants.STATUSES,
-               default_quota_gb=USER_QUOTA_GB)
+    return _ok(users=users, mail_enabled=mailer.enabled(), roles=constants.ROLES, statuses=constants.STATUSES, default_quota_gb=USER_QUOTA_GB)
 
 @router.post("/auth/admin/quota")
 def admin_quota(request: Request, admin: str = Depends(require_admin), body: dict = Depends(_json)):
@@ -189,14 +192,13 @@ def admin_quota(request: Request, admin: str = Depends(require_admin), body: dic
 @router.post("/auth/admin/invite")
 def admin_invite(request: Request, body: dict = Depends(_json), admin: str = Depends(require_admin)):
     try:
-        user = store.create_user(body.get("username", ""), email=body.get("email"), role=body.get("role", "user"),
-            status="invited", full_name=body.get("full_name", ""), organisation=body.get("organisation", "")
-        )
+        user = store.create_user(body.get("username", ""), email=body.get("email"), role=body.get("role") or DEFAULT_ROLE,
+            status="invited", full_name=body.get("full_name", ""), organisation=body.get("organisation", ""))
     except store.AuthError as e: return _fail(str(e))
-    token = store.issue_token(user, "invite")
-    link = _link("invite", token)
-    sent = mailer.send(user.email, "You are invited", mailer.invite_text(user.full_name, user.username, link, INVITE_HOURS, admin)) \
-        if user.email else False
+    token = store.issue_token(user, "invite"); link = _link("invite", token)
+    text = mailer.invite_text(user.full_name, user.username, link, INVITE_HOURS, admin)
+    if user.role == "viewer": text += f"\n{ROLE_UPGRADE_HINT}\n"
+    sent = mailer.send(user.email, "You are invited", text) if user.email else False
     store.audit("user_invited", actor=admin, target=user.username, detail=f"mailed={sent}", ip=_ip(request))
     return _ok(user=user.public(), link=None if sent else link, mailed=sent)
 
@@ -208,20 +210,17 @@ def admin_approve(request: Request, body: dict = Depends(_json), admin: str = De
     if user.email:
         mailer.send(user.email, "Your account has been approved",
             f"Hello {user.full_name or user.username},\n\nYour account '{user.username}' is active. "
-            f"Sign in at {PUBLIC_URL}/login\n"
-        )
+            f"Sign in at {PUBLIC_URL}/login\n" + (f"\n{ROLE_UPGRADE_HINT}\n" if user.role == "viewer" else ""))
     return _ok(user=user.public())
 
 @router.post("/auth/admin/update")
 def admin_update(request: Request, admin: str = Depends(require_admin), body: dict = Depends(_json)):
     try:
         user = store.update_user(body.get("username", ""), role=body.get("role"), status=body.get("status"),
-            email=body.get("email"), full_name=body.get("full_name"), organisation=body.get("organisation")
-        )
+            email=body.get("email"), full_name=body.get("full_name"), organisation=body.get("organisation"))
     except store.AuthError as e: return _fail(str(e))
     store.audit("user_updated", actor=admin, target=user.username,
-        detail=",".join(f"{k}={body[k]}" for k in ("role", "status") if body.get(k)), ip=_ip(request)
-    )
+        detail=",".join(f"{k}={body[k]}" for k in ("role", "status") if body.get(k)), ip=_ip(request))
     return _ok(user=user.public())
 
 @router.post("/auth/admin/reset_link")
@@ -230,9 +229,7 @@ def admin_reset_link(request: Request, body: dict = Depends(_json), admin: str =
     user = store.get_user(body.get("username", ""))
     if user is None: return _fail("User not found", 404)
     kind = "invite" if user.status == "invited" else "reset"
-    token = store.issue_token(user, kind)
-    link = _link(kind, token)
-    sent = False
+    token = store.issue_token(user, kind); link = _link(kind, token); sent = False
     if user.email and body.get("send", True):
         text = mailer.invite_text(user.full_name, user.username, link, INVITE_HOURS, admin) if kind == "invite" \
             else mailer.reset_text(user.full_name, user.username, link, RESET_HOURS)
@@ -246,11 +243,10 @@ def admin_delete(request: Request, admin: str = Depends(require_admin), body: di
     try: store.delete_user(body.get("username", ""))
     except store.AuthError as e: return _fail(str(e))
     store.audit("user_deleted", actor=admin, target=body.get("username"), ip=_ip(request))
-    # Project data (projects/<username>) is NOT deleted automatically – see docs/DEPLOYMENT.md
     return _ok(message="Account deleted. Project files are kept on the server.")
 
 @router.get("/auth/admin/audit")
-def admin_audit(limit: int = 200, admin: str = Depends(require_admin)):
+def admin_audit(limit: int = 200):
     with store.db() as con:
         rows = [dict(r) for r in con.execute("SELECT * FROM audit ORDER BY id DESC LIMIT ?", (min(limit, 2000),))]
     return _ok(events=rows, now=time.time())
@@ -278,8 +274,7 @@ def shares_of_project(project: str, request: Request):
     owner, name = split_project_ref(project, user.username)
     if owner == PUBLIC_OWNER:                                     # sample project: everyone reads, admins edit
         return _ok(owner=owner, project=name, can_manage=False, public=True,
-            my_access="edit" if user.is_admin else "view", shares=[]
-        )
+            my_access="edit" if user.is_admin else "view", shares=[])
     if owner != user.username and not user.is_admin:             # shared with me: show who shared it, not the list
         access = store.share_access(owner, name, user.username)
         if access is None: raise HTTPException(status_code=403, detail="Project not shared with you")
@@ -295,7 +290,7 @@ def shares_add(request: Request, body: dict = Depends(_json)):
     try: share = store.add_share(owner, name, body.get("username"), body.get("access", "view"), user.username)
     except store.AuthError as e: return _fail(str(e))
     store.audit("project_shared", actor=user.username, target=share["grantee"],
-                detail=f"{owner}/{name} ({share['access']})", ip=_ip(request))
+        detail=f"{owner}/{name} ({share['access']})", ip=_ip(request))
     grantee = store.get_user(share["grantee"])
     if grantee and grantee.email:
         mailer.send(grantee.email, f"Project shared with you: {name}",
@@ -311,8 +306,7 @@ def shares_remove(request: Request, body: dict = Depends(_json)):
     owner, name = split_project_ref(body.get("project") or "", user.username)
     grantee = (body.get("username") or "").lower()
     # owner / admin may remove anyone; a user may also leave a project shared with them
-    if not (owner == user.username or user.is_admin or grantee == user.username):
-        return _fail("Not allowed", 403)
+    if not (owner == user.username or user.is_admin or grantee == user.username): return _fail("Not allowed", 403)
     store.remove_share(owner, name, grantee)
     store.audit("project_unshared", actor=user.username, target=grantee, detail=f"{owner}/{name}", ip=_ip(request))
     return _ok(shares=store.list_shares(owner=owner, project=name) if owner == user.username or user.is_admin else [])
@@ -324,8 +318,10 @@ def shares_with_me(request: Request):
 
 @router.get("/auth/users_lookup")
 def users_lookup(q: str, request: Request):
-    """Usernames to share with (active accounts only, at least 2 characters, max 10 results)."""
+    """Usernames to share with (active accounts only, at least 2 characters, max 10 results).
+    Only for accounts that can share projects: viewers cannot share, so they may not browse the user list."""
     user = _signed_in(request)
+    if not user.can_write: return _fail("Read-only accounts cannot share projects", 403)
     q = (q or "").strip().lower()
     if len(q) < 2: return _ok(users=[])
     with store.db() as con:

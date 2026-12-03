@@ -6,7 +6,7 @@ from redis.asyncio.lock import Lock
 from scipy.spatial import KDTree
 from scipy.ndimage import distance_transform_edt, gaussian_filter
 from config import PROJECT_ROOT, COOKIE_NAME, SHOW_ERROR_DETAILS, \
-    MAX_SOLVER_PROCESSES, PUBLIC_PROJECTS, DATA_DIR, MAX_JOBS_PER_USER
+    MAX_SOLVER_PROCESSES, PUBLIC_PROJECTS, DATA_DIR, MAX_JOBS_PER_USER, ROLE_UPGRADE_HINT
 from uuid import uuid4
 from shapely.geometry import Polygon, MultiPolygon, Point
 import numpy as np, xarray as xr, pandas as pd
@@ -18,6 +18,9 @@ from functools import lru_cache
 from datetime import datetime, timezone
 from typing import Sequence, overload
 
+variablesNames, units = constants.VARIABLES_NAME, constants.UNITS
+
+_CURRENT_REQUEST: "contextvars.ContextVar[Request | None]" = contextvars.ContextVar("fjord_request", default=None)
 _SKIP_PREFIXES = ("posix/", "right/", "SystemV/", "US/", "Etc/")
 _SKIP_EXACT = {
     "Factory", "localtime", "GMT", "GMT+0", "GMT-0", "GMT0", "Greenwich", "Universal", "UCT", "Zulu",
@@ -26,6 +29,11 @@ MENU_FLAGS = ('spatial_map', 'single_layer', 'multi_layer', 'hide_map')
 _PATH_LOCKS: dict = {}
 _PATH_LOCKS_GUARD = threading.Lock()
 _log = logging.getLogger("fjord")
+# safe project names
+_BAD_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+SHARE_SEP = ":"          # a shared project is referenced as "<owner>:<project>" (":" is never part of a folder name)
+PUBLIC_OWNER = "public"  # sample projects: "public:<name>" -> PROJECT_ROOT/<name>, read only except for administrators
+_LABEL_BAD = re.compile(r"[^A-Za-z0-9_.\-]+")
 
 
 def path_lock(path: str) -> "threading.RLock":
@@ -73,9 +81,7 @@ def log_delta(log_path: str, offset: int, complete_lines: bool = False) -> dict:
     offset > file size : the file was recreated -> read from the start, 'reset' = True.
     complete_lines : keep an unfinished last line for the next call (the writer may still be writing it)."""
     if not os.path.isfile(log_path): return {"lines": [], "offset": 0, "reset": offset > 0}
-    size = os.path.getsize(log_path)
-    reset = offset > size
-    skip_partial = offset < 0
+    size = os.path.getsize(log_path); reset = offset > size; skip_partial = offset < 0
     if offset < 0: offset = max(0, size + offset)
     if reset: offset = 0
     skipped = 0
@@ -95,13 +101,9 @@ def log_delta(log_path: str, offset: int, complete_lines: bool = False) -> dict:
 
 @lru_cache(maxsize=1)
 def _all_timezones() -> list[str]:
-    return [
-        name for name in sorted(available_timezones())
-        if not name.startswith(_SKIP_PREFIXES) and name not in _SKIP_EXACT
-    ]
+    return [name for name in sorted(available_timezones())
+        if not name.startswith(_SKIP_PREFIXES) and name not in _SKIP_EXACT]
 _ALL_TZ = sorted(_all_timezones())
-
-variablesNames, units = constants.VARIABLES_NAME, constants.UNITS
 
 class AppError(Exception):
     """Route error -> answered as JSON {"status": "error", "message", "error_id"} with HTTP status `code`."""
@@ -140,8 +142,6 @@ def current_user(request: Request):
     request.state.user = auth_store.session_user(request.cookies.get(COOKIE_NAME))
     return request.state.user
 
-_CURRENT_REQUEST: "contextvars.ContextVar[Request | None]" = contextvars.ContextVar("fjord_request", default=None)
-
 # ---- Path-traversal guard---------------------
 # Many routes join user-supplied names (fileName, flowName, folder, logFile, waqName, mapPath …) onto project paths.
 # Instead of checking each route, basic_auth (run for every protected route) rejects any such value that could leave
@@ -151,8 +151,7 @@ _SKIP_KEYS = {"projectname", "oldname", "newname", "oldproject", "newproject", "
 
 def _unsafe_path_value(v: str) -> bool:
     s = v.replace("\\", "/")
-    return ("\x00" in s or s.startswith("/") or re.match(r"^[A-Za-z]:/", s) is not None
-            or ".." in s.split("/"))
+    return ("\x00" in s or s.startswith("/") or re.match(r"^[A-Za-z]:/", s) is not None or ".." in s.split("/"))
 
 def _find_unsafe(obj, key: str = "") -> str | None:
     if isinstance(obj, dict):
@@ -208,18 +207,22 @@ async def basic_auth(request: Request) -> str:
     if user is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
     if not user.can_write and is_write_request(request):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Read-only account (viewer)")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=READ_ONLY_ACCOUNT_MSG)
     await check_path_params(request)
     _CURRENT_REQUEST.set(request)
     return user.username
 
+READ_ONLY_ACCOUNT_MSG = ROLE_UPGRADE_HINT          # viewer account: contact the developer to change the role
+READ_ONLY_SHARE_MSG = ("Read-only shared project (view access). Copy it to your own projects "
+    "(Create HYD Scenario -> Copy) to change or run it."
+)
 # Read-only API: POST endpoints that only read results (dashboard, Visualization, status checks…).
 # Viewers and users with a 'view' share may call these; every other POST/PUT/DELETE counts as a write.
-_READ_PREFIXES = ("/dashboard/", "/auth/", "/auth_check", "/get_", "/load_", "/check_", "/calibration_log_tail",
-                  "/plot_station")
+_READ_PREFIXES = ("/dashboard/", "/auth/", "/auth_check", "/get_", "/load_", "/check_", "/calibration_log_tail", "/plot_station")
 _READ_ROUTES = {"/setup_database", "/select_project", "/select_meshes", "/select_thermocline", "/process_data",
-                "/initiate_options", "/check_condition", "/init_movement", "/close_movement", "/load_general_dynamic",
-                "/load_vector_dynamic", "/init_source", "/unstructure_grid_plot"}
+    "/initiate_options", "/check_condition", "/init_movement", "/close_movement", "/load_general_dynamic",
+    "/load_vector_dynamic", "/init_source", "/unstructure_grid_plot"
+}
 
 def is_write_request(request: Request | None) -> bool:
     if request is None or request.method in ("GET", "HEAD", "OPTIONS"): return False
@@ -232,12 +235,7 @@ def require_admin(request: Request) -> str:
     if not user.is_admin: raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Administrator only")
     return user.username
 
-# safe project names
-_BAD_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
-SHARE_SEP = ":"          # a shared project is referenced as "<owner>:<project>" (":" is never part of a folder name)
-PUBLIC_OWNER = "public"  # sample projects: "public:<name>" -> PROJECT_ROOT/<name>, read only except for administrators
 
-_LABEL_BAD = re.compile(r"[^A-Za-z0-9_.\-]+")
 
 def context_label(label) -> str:
     """File-name safe label for a context file (Wflow scenario name, uploaded file name ...)."""
@@ -292,12 +290,26 @@ def split_project_ref(ref, username: str) -> tuple[str, str]:
         return owner, safe_project_name(project)
     return username, safe_project_name(ref)
 
+def can_edit_project(request: Request | None, project_ref, username: str) -> bool:
+    """May the signed-in user CHANGE this project (save settings, rebuild shared viewer caches, run...)?
+    - viewer accounts: never;
+    - sample project ('public:<name>', legacy account 'admin'): administrators only;
+    - own project: yes; shared project: only with an 'edit' share."""
+    u = current_user(request) if request is not None else None
+    if u is None or not u.can_write: return False
+    name = "" if project_ref is None else str(project_ref).strip().strip("/")
+    if "/" in name: name = name.split("/")[-1]
+    owner, project = split_project_ref(name, username)
+    if owner == PUBLIC_OWNER or username == "admin": return bool(u.is_admin)
+    if owner == username: return True
+    from services import auth_store
+    return auth_store.share_access(owner, project, username) == "edit"
+
 def _require_project_dir(path: str, ref) -> None:
     """404 when PROJECT_ROOT/<path> is not an existing project folder."""
     if not os.path.isdir(os.path.join(PROJECT_ROOT, path)):
         raise HTTPException(status_code=404, detail=f"Project '{ref}' does not exist.\n"
-            "Create a new project or open an existing one first."
-        )
+            "Create a new project or open an existing one first.")
 
 def project_definer(old_name, username='admin', for_copy: bool = False, must_exist: bool = True):
     """'<owner>/<project>' path relative to PROJECT_ROOT (legacy account 'admin' -> shared demo project).
@@ -305,7 +317,7 @@ def project_definer(old_name, username='admin', for_copy: bool = False, must_exi
     - shared project: '<owner>:<project>' -> allowed only when shared with `username`; a 'view' share
       refuses write requests (403). The real path must stay inside the owner's folder (no '../').
     - sample project: 'public:<name>' -> PROJECT_ROOT/<name>; everyone may read it, only administrators may change it
-      (for_copy=True: reading it as the SOURCE of a copy into the user's own folder is allowed).
+      (for_copy=True: reading it - or a project shared with 'view' access - as the SOURCE of a copy into the user's own folder is allowed).
     - must_exist=True (default): the project folder must already exist (404 otherwise), so no route silently creates a
       project - e.g. a download log for a project that was never created. Only the routes that CREATE a project
       (setup_new_project, copy_project, save_scenario_calibration, finish_calibration) pass must_exist=False.
@@ -330,8 +342,10 @@ def project_definer(old_name, username='admin', for_copy: bool = False, must_exi
             access = auth_store.share_access(owner, project, username)
             if access is None:
                 raise HTTPException(status_code=403, detail=f"Project '{owner}:{project}' is not shared with you")
-            if access == 'view' and is_write_request(_CURRENT_REQUEST.get()):
-                raise HTTPException(status_code=403, detail="Read-only shared project (view access)")
+            # for_copy: a 'view' share may still be the SOURCE of a copy into the user's own folder
+            # (copy_project checks that the target is the user's own project)
+            if access == 'view' and is_write_request(_CURRENT_REQUEST.get()) and not for_copy:
+                raise HTTPException(status_code=403, detail=READ_ONLY_SHARE_MSG)
         owner_dir = os.path.realpath(os.path.join(PROJECT_ROOT, owner))
         target = os.path.realpath(os.path.join(owner_dir, project))
         if os.path.commonpath([owner_dir, target]) != owner_dir:
@@ -341,7 +355,8 @@ def project_definer(old_name, username='admin', for_copy: bool = False, must_exi
             if is_write_request(_CURRENT_REQUEST.get()):
                 raise HTTPException(status_code=400, detail="No project selected. Create a new project or open an existing one first.")
         elif must_exist: _require_project_dir(new_name, old_name)
-        _storage_guard(owner, username)
+        # The source of a copy does not grow: the TARGET (the user's own folder) is checked by its own project_definer call
+        if not for_copy: _storage_guard(owner, username)
     name_id = f'{new_name}/{uuid4()}'
     return new_name, name_id
 
@@ -374,7 +389,7 @@ def _viewer_of_other(project_path: str):
 def user_config_path(project_path: str) -> str:
     """config.json that stores the selected WAQ scenario (+ scanned variables) of a project.
     Owners (and administrators on sample projects) use the project's own output/config/config.json. Anyone else
-    – sample or shared project – gets a private copy under DATA_DIR/user_state/<user>/, so choosing another WAQ
+    - sample or shared project – gets a private copy under DATA_DIR/user_state/<user>/, so choosing another WAQ
     scenario does not change what other users see. The copy starts from the project's current config."""
     base = os.path.join(PROJECT_ROOT, project_path, 'output', 'config', 'config.json')
     user = _viewer_of_other(project_path)
@@ -402,9 +417,7 @@ def project_reader(user_name, project_name):
     current_params = sorted(hyd_files, key=lambda x: not x.endswith('_his.zarr'))
     current_params.extend(['', '']) # Make sure there are at least 2 positions
     if not current_params[0] or not current_params[1]:
-        raise ValueError(
-            f"Project '{project_name}' does not contain enough HYD configuration files."
-        )
+        raise ValueError(f"Project '{project_name}' does not contain enough HYD configuration files.")
     config_path = user_config_path(os.path.join(user_name, project_name).replace(os.sep, '/').strip('/'))
     waq_name, waq_model = '', ''
     if os.path.exists(config_path):
@@ -428,19 +441,15 @@ def project_reader(user_name, project_name):
                 temp_files = [f for f in waq_files if waq_name in f]
                 temp_files = sorted(temp_files, key=lambda x: not x.endswith('_his.zarr'))
                 current_params[2:4] = temp_files
-    return {
-        "current_project": project_name, "waq_name": waq_name,
-        "current_params": current_params, "waq_model": waq_model
-    }
+    return {"current_project": project_name, "waq_name": waq_name, 
+        "current_params": current_params, "waq_model": waq_model}
 
 def time_zone_get(time_zone:str, count:int):
-    result, n = [], 0
-    q_lower = time_zone.strip().lower()
+    result, n = [], 0; q_lower = time_zone.strip().lower()
     if not q_lower: return _ALL_TZ[:count]
     for name in _ALL_TZ:
         if q_lower in name.lower():
-            result.append(name)
-            n += 1
+            result.append(name); n += 1
             if n > count: break
     return sorted(result)
 
@@ -505,16 +514,11 @@ def replace_dir(src, dst, retries=10, delay=1.0):
     for _ in range(retries):
         try:
             safe_remove(dst, retries=1, delay=0)
-            os.rename(src, dst)
-            return
+            os.rename(src, dst); return
         except Exception as e:
-            last_err = e
-            gc.collect()
-            time.sleep(delay)
+            last_err = e; gc.collect(); time.sleep(delay)
     try:
-        safe_remove(dst)
-        shutil.copytree(src, dst)
-        safe_remove(src)
+        safe_remove(dst); shutil.copytree(src, dst); safe_remove(src)
     except Exception as e:
         raise RuntimeError(f"Cannot replace '{dst}': {e}") from last_err
     
@@ -524,7 +528,7 @@ def safe_remove(path, retries=10, delay=1):
     for _ in range(retries):
         try:
             if os.path.isdir(path) and not os.path.islink(path):
-                shutil.rmtree(path, onerror=_on_rm_error)
+                shutil.rmtree(path, onexc=_on_rm_error)
             else:
                 os.chmod(path, stat.S_IWRITE)  # clear read-only
                 os.remove(path)
@@ -556,8 +560,7 @@ def numberFormatter(arr: np.ndarray, decimals: int=2) -> np.ndarray:
         zero_mask = finite_mask & (arr == 0)
         result[zero_mask] = 0.0
         # NaN -> None
-        nan_mask = ~finite_mask
-        result[nan_mask] = None
+        nan_mask = ~finite_mask; result[nan_mask] = None
         return np.reshape(result, arr.shape)
     except: return arr
 
@@ -615,9 +618,7 @@ def nodes_from_grid(grid: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
             for polygon in geometry.geoms:
                 points.extend(polygon.exterior.coords)
     unique_points = list(set(points))
-    points = gpd.GeoDataFrame(
-        geometry=[shapely.geometry.Point(x, y) for x, y in unique_points], crs=grid.crs
-    )
+    points = gpd.GeoDataFrame(geometry=[shapely.geometry.Point(x, y) for x, y in unique_points], crs=grid.crs)
     return points
 
 def unstructuredGridCreator(data_map: xr.Dataset) -> gpd.GeoDataFrame:
@@ -638,10 +639,8 @@ def unstructuredGridCreator(data_map: xr.Dataset) -> gpd.GeoDataFrame:
     if hasattr(faces, 'compute'): faces = faces.compute()
     if hasattr(counts, 'compute'): counts = counts.compute()
     # Compute to create polygons
-    polygons = [
-        shapely.geometry.Polygon(coords[face[:count]]) 
-        for face, count in zip(faces, counts)
-    ]
+    polygons = [shapely.geometry.Polygon(coords[face[:count]]) 
+        for face, count in zip(faces, counts)]
     # Check coordinate reference system
     if 'projected_coordinate_system' in data_map:
         crs_code = data_map['projected_coordinate_system'].attrs.get('EPSG_code')
@@ -649,8 +648,7 @@ def unstructuredGridCreator(data_map: xr.Dataset) -> gpd.GeoDataFrame:
         grid = gpd.GeoDataFrame(geometry=polygons, crs=crs_code).to_crs(epsg=4326)
     elif 'crs' in data_map:
         crs_wkt = data_map['crs'].attrs.get('crs_wkt')
-        if crs_wkt: 
-            grid = gpd.GeoDataFrame(geometry=polygons, crs=crs_wkt).to_crs(epsg=4326)
+        if crs_wkt: grid = gpd.GeoDataFrame(geometry=polygons, crs=crs_wkt).to_crs(epsg=4326)
         elif 'EPSG_code' in data_map['crs'].attrs:
             grid = gpd.GeoDataFrame(geometry=polygons, crs=data_map['crs'].attrs['EPSG_code']).to_crs(epsg=4326)
         else: grid = gpd.GeoDataFrame(geometry=polygons, crs="EPSG:4326")
@@ -679,9 +677,7 @@ def source_in_grid(input_dir: str, lon, lat, min_depth=None):
     try:
         with xr.open_dataset(net) as ds: info = grid_faces_info(ds.load())
         if info is None: return lon, lat, ''
-        x, y = float(lon), float(lat)
-        p = Point(x, y)
-        d = _dist_m(info, x, y)
+        x, y = float(lon), float(lat); p = Point(x, y); d = _dist_m(info, x, y)
         if any(info["polys"][i].covers(p) for i in np.argsort(d)[:20]): return lon, lat, ''
         md = constants.SOURCE_MIN_DEPTH if min_depth in (None, '') else float(min_depth)
         r = snap_to_grid(info, x, y, md)
@@ -741,8 +737,7 @@ def snap_to_grid(info: dict, lon: float, lat: float, min_depth: float = constant
             "status": "too_far" if cell is None else "inside_shallow"}
     i = int(cand[np.argmin(d[cand])])
     return {"lon": float(info["cx"][i]), "lat": float(info["cy"][i]), "moved": True,
-        "dist": float(d[i]), "depth": float(depth[i]), "status": status
-    }
+        "dist": float(d[i]), "depth": float(depth[i]), "status": status}
 
 def fileWriter(template_path: str, params: dict) -> str:
     # Open the file and read its contents
@@ -757,11 +752,9 @@ def fileWriter(template_path: str, params: dict) -> str:
         line_new = line.strip()
         if '#' in line_new or line_new.startswith('#'):
             if line.startswith('#'):
-                lines.append((line, "", ""))
-                continue
+                lines.append((line, "", "")); continue
             elif line_new.startswith('#') and not line.startswith('#'):
-                lines.append(("", "", line_new))
-                continue
+                lines.append(("", "", line_new)); continue
             temp, right = line_new.split('#', 1)
             temp = temp.split('=')
             if len(temp) == 0: left = middle = ''
@@ -776,10 +769,8 @@ def fileWriter(template_path: str, params: dict) -> str:
     max_left = max(len(left) for left, _, _ in lines if not left.startswith('#'))
     max_middle = max(len(middle) for _, middle, _ in lines)
     for left, middle, right in lines:
-        if left != '' and middle == right == '':
-            result.append(left.ljust(max_left))
-        else:
-            result.append(left.ljust(max_left) + middle.ljust(max_middle) + right)
+        if left != '' and middle == right == '': result.append(left.ljust(max_left))
+        else: result.append(left.ljust(max_left) + middle.ljust(max_middle) + right)
     result = "\n".join(result)
     return result
 
@@ -826,15 +817,14 @@ def postProcess(directory: str) -> dict:
         if os.path.exists(output_HYD_path): shutil.rmtree(output_HYD_path, onerror=remove_readonly)
         os.makedirs(output_HYD_path, exist_ok=True)
         subdirs = [d for d in os.listdir(directory) if os.path.isdir(os.path.normpath(os.path.join(directory, d)))]
-        if not subdirs: 
-            return {'status': 'error', 'message': f'No simulation output folders found: {subdirs}.'}
+        if not subdirs: return {'status': 'error', 'message': f'No simulation output folders found: {subdirs}.'}
         # Copy folder DFM_DELWAQ to the parent directory
         DFM_DELWAQ_from = os.path.normpath(os.path.join(directory, 'DFM_DELWAQ'))
         DFM_DELWAQ_to = os.path.normpath(os.path.join(parent_path, 'DFM_DELWAQ'))
         if os.path.exists(DFM_DELWAQ_to): shutil.rmtree(DFM_DELWAQ_to, onerror=remove_readonly)
         if os.path.exists(DFM_DELWAQ_from):
             shutil.copytree(DFM_DELWAQ_from, DFM_DELWAQ_to)
-            shutil.rmtree(DFM_DELWAQ_from, onerror=remove_readonly)
+            shutil.rmtree(DFM_DELWAQ_from, onexc=remove_readonly)
         # Copy files to the directory output
         DFM_OUTPUT_folder = os.path.normpath(os.path.join(directory, 'DFM_OUTPUT'))
         if not os.path.exists(DFM_OUTPUT_folder):
@@ -869,19 +859,16 @@ def kill_process(process):
         if process.poll() is not None: return {"status": "ok", "message": "Simulation stopped"}
         # Try terminate
         try:
-            process.send_signal(signal.CTRL_BREAK_EVENT)
-            process.wait(timeout=5)
+            process.send_signal(signal.CTRL_BREAK_EVENT); process.wait(timeout=5)
             return {"status": "ok", "message": "Simulation stopped"}
         except Exception: pass
         try:
-            process.terminate()
-            process.wait(timeout=5)
+            process.terminate(); process.wait(timeout=5)
             return {"status": "ok", "message": "Simulation terminated."}
         except Exception: pass
         kill_process_tree(process.pid)              # Windows & Linux
         return {"status": "ok", "message": "Simulation force killed"}
-    except Exception as e: 
-        return {"status": "error", "message": str(e)}
+    except Exception as e: return {"status": "error", "message": str(e)}
 
 def checkVariables(data: xr.Dataset, variablesNames: str) -> bool:
     if variablesNames not in data.variables: return False
@@ -1402,11 +1389,9 @@ def crosssectionCreator(data_his: xr.Dataset) -> tuple[gpd.GeoDataFrame, list]:
         return gpd.GeoDataFrame(), []
     geometry = gpd.GeoSeries([shapely.geometry.LineString([p1, p2])])
     gdf = checkCoordinateReferenceSystem(names, geometry, data_his)
-    crsValues = [
-        'cross_section_velocity', 'cross_section_area', 'cross_section_discharge', 'cross_section_cumulative_discharge',
+    crsValues = ['cross_section_velocity', 'cross_section_area', 'cross_section_discharge', 'cross_section_cumulative_discharge',
         'cross_section_temperature', 'cross_section_cumulative_temperature', 'cross_section_salt',
-        'cross_section_cumulative_salt', 'cross_section_Contaminant', 'cross_section_cumulative_Contaminant'
-    ]
+        'cross_section_cumulative_salt', 'cross_section_Contaminant', 'cross_section_cumulative_Contaminant']
     listAttributes = [{item: variablesNames[item] if item in variablesNames else item} for item in crsValues]
     return gdf, listAttributes
 
@@ -1420,9 +1405,7 @@ def timeseriesCreator(data_his: xr.Dataset, key: str, time_zone: str, timeColumn
         temp = key.replace('_crs', '')
     if name not in data_his.variables.keys(): return pd.DataFrame()
     index = utc_to_local(pd.DatetimeIndex(pd.to_datetime(data_his[timeColumn].values, utc=True)), time_zone)
-    df = pd.DataFrame(
-        index=index, data=numberFormatter(data_his[temp].data.compute()), columns=columns
-    ).reset_index()
+    df = pd.DataFrame(index=index, data=numberFormatter(data_his[temp].data.compute()), columns=columns).reset_index()
     return df
 
 def valueToKeyConverter(values: list, dict: dict=units) -> list:
@@ -1455,8 +1438,7 @@ def vectorComputer(data_map: xr.Dataset, value_type: str,
     ucm_valid = np.round(ucm[col_idx].astype(np.float64), 2)
     result = {"time": pd.to_datetime(data_map['time'].values[step], utc=True),
         "coordinates": np.column_stack((x_coords, y_coords)).tolist(),
-        "values": np.column_stack((ucx_valid, ucy_valid, ucm_valid)).tolist()
-    }
+        "values": np.column_stack((ucx_valid, ucy_valid, ucm_valid)).tolist()}
     result['time'] = utc_to_local(result['time'], time_zone)
     return result
 
@@ -1474,17 +1456,13 @@ def selectInsitu(data_his: xr.Dataset, data_map: xr.Dataset,
             i_rev = -(i+1)
             result[f'Depth: {z_layer[i_rev]} m'] = numberFormatter(arr[:, i_rev])
     else:
-        temp = pd.DataFrame(
-            data_his[variablesNames[name]].values, columns=names, index=index
-        )
+        temp = pd.DataFrame(data_his[variablesNames[name]].values, columns=names, index=index)
         result = temp[[stationId]]
     return result.dropna(axis=1, how='all').reset_index()
 
 def sourceCreator(data_his: xr.Dataset) -> gpd.GeoDataFrame:
-    names = [
-        name.decode('utf-8').strip() 
-        for name in data_his['source_sink_name'].data.compute()
-    ]
+    names = [name.decode('utf-8').strip() 
+        for name in data_his['source_sink_name'].data.compute()]
     x = data_his['source_sink_x_coordinate'].data.compute()[0]
     y = data_his['source_sink_y_coordinate'].data.compute()[0]
     geometry = gpd.points_from_xy(x, y)
@@ -1498,9 +1476,7 @@ def meshProcess(is_hyd: bool, arr: np.ndarray, cache: dict) -> np.ndarray:
     depth_values = np.array(cache_copy["depth_values"], dtype=float)
     depth_rounded, n_rows = abs(np.round(depth_values, 0)), cache_copy["n_rows"]
     if is_hyd: 
-        index_map = {
-            int(v): len(depth_rounded)-i-1 for i, v in enumerate(depth_rounded)
-        }
+        index_map = {int(v): len(depth_rounded)-i-1 for i, v in enumerate(depth_rounded)}
     else: index_map = {int(v): i for i, v in enumerate(depth_rounded)}
     # Pre-allocate frame
     frame = np.full((len(df), abs(n_rows)), np.nan, float)
@@ -1549,10 +1525,8 @@ def kill_process_tree(pid: int) -> bool:
     try:
         if os.name == "nt":
             return subprocess.run(["taskkill", "/F", "/T", "/PID", str(int(pid))], stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL, check=False).returncode == 0
-        os.killpg(os.getpgid(int(pid)), signal.SIGKILL); return True
+                stderr=subprocess.DEVNULL, check=False).returncode == 0
     except Exception: return False
-
 
 # server resource limits
 SOLVER_NAMES = ("dflowfm", "dimr", "delwaq", "wflow_cli")
@@ -1574,10 +1548,8 @@ def require_sim_slot(user=Depends(basic_auth)):
         jobs = cpu_slots.job_count(user)
         if jobs >= MAX_JOBS_PER_USER:
             raise HTTPException(status_code=429, detail=f"You already have {jobs} simulation(s) running or waiting " + 
-                f"(limit {MAX_JOBS_PER_USER} per user). Please wait until one of them finishes."
-            )
+                f"(limit {MAX_JOBS_PER_USER} per user). Please wait until one of them finishes.")
     n = running_solvers()
     if n >= MAX_SOLVER_PROCESSES:
         raise HTTPException(status_code=503, detail=f"The server is busy: {n} simulation process(es) running " +
-            f"(limit {MAX_SOLVER_PROCESSES}). Please try again later."
-        )
+            f"(limit {MAX_SOLVER_PROCESSES}). Please try again later.")

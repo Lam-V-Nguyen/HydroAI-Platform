@@ -356,6 +356,12 @@ body.sash-dragging iframe, body.sash-dragging .leaflet-container { pointer-event
 .storage-banner.warn { background: rgba(245, 158, 11, .12); border-color: rgba(245, 158, 11, .45); color: #fbbf24; }
 .storage-banner.full { background: rgba(239, 68, 68, .12); border-color: rgba(239, 68, 68, .5); color: #fca5a5; }
 .storage-banner .storage-text { flex: 1; color: var(--text, inherit); }
+/* read-only account / project (accessControl.js) */
+.storage-banner.readonly { background: rgba(96, 165, 250, .10); border-color: rgba(96, 165, 250, .45); color: #93c5fd; }
+.storage-banner.readonly .text { flex: 1; color: var(--text, inherit); }
+.nav-item.locked, .btn.locked, .nav-group.locked > .nav-item { opacity: .45; cursor: not-allowed; }
+.nav-item.locked:hover, .btn.locked:hover { background: transparent; color: var(--muted); }
+.lock-mark { display: inline-flex; margin-left: auto; padding-left: 6px; color: var(--faint, currentColor); }
 .storage-banner .storage-close {
     border: 0; background: transparent; color: inherit; cursor: pointer; font-size: 13px; padding: 0 2px; opacity: .8;
 }

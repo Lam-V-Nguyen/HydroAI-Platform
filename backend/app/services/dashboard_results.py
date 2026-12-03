@@ -135,8 +135,7 @@ def _to_wgs84(x, y, crs):
 
 def _face_geometry(ds: xr.Dataset):
     """(node_x, node_y, faces) – faces: (nFaces, nMax) 0-based node indices, -1 = empty; None if the file has none."""
-    for nxk, nyk, fk in (("mesh2d_node_x", "mesh2d_node_y", "mesh2d_face_nodes"),
-                         ("NetNode_x", "NetNode_y", "NetElemNode")):
+    for nxk, nyk, fk in (("mesh2d_node_x", "mesh2d_node_y", "mesh2d_face_nodes"), ("NetNode_x", "NetNode_y", "NetElemNode")):
         if fk in ds.variables and nxk in ds.variables:
             nx, ny = np.asarray(ds[nxk].values, float).ravel(), np.asarray(ds[nyk].values, float).ravel()
             fn = np.asarray(ds[fk].values, float)
@@ -184,7 +183,7 @@ def face_order(display_ds: xr.Dataset, value_ds: xr.Dataset):
     is in display order, or None when both files already use the same order.
     Steps (stops at the first one that succeeds):
       1. EXACT match on the cell vertex coordinates (independent of cell order, vertex order and centre definition)
-      2. 1–1 match on cell centres (vertex mean, computed the same way for both files) within 1/4 of the cell size
+      2. 1-1 match on cell centres (vertex mean, computed the same way for both files) within 1/4 of the cell size
       3. Aggregated / different WAQ mesh: each display cell takes the WAQ cell CONTAINING its centre (else the nearest of 2 cells)
     Raises only when the two meshes barely overlap.
     """
@@ -241,11 +240,9 @@ def face_order(display_ds: xr.Dataset, value_ds: xr.Dataset):
     near = inside | (dist < 2 * cell)
     if near.mean() < 0.9:
         raise ValueError(f"HYD and WAQ map grids do not overlap ({int(near.sum())} of {n_d} HYD cells lie inside "
-            f"or next to a WAQ cell; HYD {n_d} cells, WAQ {n_v} cells) - cannot align WAQ results."
-        )
+            f"or next to a WAQ cell; HYD {n_d} cells, WAQ {n_v} cells) - cannot align WAQ results.")
     print(f"[results] WAQ grid ({n_v} cells) differs from the HYD mesh ({n_d} cells) - approximate mapping: "
-        f"{int(inside.sum())} HYD cells inside a WAQ cell, {int((~inside).sum())} by nearest WAQ cell"
-    )
+        f"{int(inside.sum())} HYD cells inside a WAQ cell, {int((~inside).sum())} by nearest WAQ cell")
     return order
 
 def surface_index(source: str, n_layers: int) -> int:
@@ -302,10 +299,10 @@ class ProjectResults:
         self.hyd_dir, self.waq_dir = os.path.join(out, "HYD"), os.path.join(out, "WAQ")
         self.hyd_name, self.waq_name, self.waq_model = None, None, None
         self.paths: dict[str, str | None] = {"hyd_his": None, "hyd_map": None, "waq_his": None, "waq_map": None}
-        self._locate(out)
+        self._locate()
     
     # Locate files
-    def _locate(self, out):
+    def _locate(self):
         if os.path.isdir(self.hyd_dir):
             files = sorted(os.listdir(self.hyd_dir))
             his = [f for f in files if f.endswith("_his.zarr") or f.endswith("_his.nc")]
@@ -553,16 +550,13 @@ class ProjectResults:
                 else: cx.append(None); cy.append(None)
             valid_lon = lon[np.isfinite(lon)]
             valid_lat = lat[np.isfinite(lat)]
-            result = {
-                "type": "FeatureCollection", "features": features,
+            result = {"type": "FeatureCollection", "features": features,
                 "bounds": [[float(valid_lat.min()), float(valid_lon.min())], [float(valid_lat.max()), float(valid_lon.max())]],
-                "n_faces": len(features), "source": key, "centroids": [cx, cy],
-            }
+                "n_faces": len(features), "source": key, "centroids": [cx, cy]}
         except Exception:
             traceback.print_exc()
             return None
-        with _LOCK:
-            _MESH_CACHE[path] = (m, result)
+        with _LOCK: _MESH_CACHE[path] = (m, result)
         return result
 
     # WAQ -> display-mesh face order
@@ -580,8 +574,7 @@ class ProjectResults:
         with _LOCK:
             if key in _ORDER_CACHE: return _ORDER_CACHE[key]
         order = face_order(self.ds("hyd_map"), self.ds("waq_map"))
-        with _LOCK:
-            _ORDER_CACHE[key] = order
+        with _LOCK: _ORDER_CACHE[key] = order
         return order
 
     def waq_face_index(self, display_index: int) -> int:
@@ -606,24 +599,20 @@ class ProjectResults:
             if order is not None: vals = vals[order]     # WAQ order -> display (HYD) mesh order
         vmin, vmax = self.value_range(source, name, layer)
         times = self.times(source)
-        return {
-            "source": source, "name": name, "layer": layer, **var_meta(source, name),
+        return {"source": source, "name": name, "layer": layer, **var_meta(source, name),
             "time": _iso(times[tidx]) if len(times) else None, "index": tidx,
             "values": [None if not np.isfinite(v) else round(float(v), 4) for v in vals],
-            "min": vmin, "max": vmax,
-        }
+            "min": vmin, "max": vmax}
 
     def value_range(self, source, name, layer) -> list:
         path = self.paths.get(f"{source}_map")
         key = f"{path}|{name}|{layer}"
         if path is None: return [0, 1]
-        m = _mtime(path)
-        hit = _RANGE_CACHE.get(key)
+        m, hit = _mtime(path), _RANGE_CACHE.get(key)
         if hit and hit[0] == m: return hit[1]
         ds = self.ds(f"{source}_map")
         if ds is None or name not in ds.data_vars: return [0, 1]
-        da = ds[name]
-        td = time_dim(da)
+        da = ds[name]; td = time_dim(da)
         n = da.sizes.get(td, 1) if td else 1
         steps = np.unique(np.linspace(0, n - 1, min(24, n)).astype(int))
         sample = select_layer(da.isel({td: steps}) if td else da, source, layer).values
@@ -669,8 +658,7 @@ class ProjectResults:
             station = names[0]
         j, tidx = names.index(station), self.time_index(source, when)
         vals = np.asarray(da.isel({td: tidx, sd: j}).values, float)
-        n = len(vals)
-        depth = None
+        n, depth = len(vals), None
         zds = ds if "zcoordinate_c" in ds.variables else self.ds("hyd_his")
         if zds is not None and "zcoordinate_c" in zds.variables:
             try:
@@ -681,8 +669,7 @@ class ProjectResults:
                 wl = float(zds["waterlevel"].isel(time=tz, stations=jz).values) if "waterlevel" in zds.variables else float(np.nanmax(z))
                 d = wl - z  # HYD: bottom -> surface
                 depth = d if source == "hyd" else d[::-1]
-            except Exception:
-                depth = None
+            except Exception: depth = None
         if depth is None or len(depth) != n:
             frac = (np.arange(n) + 0.5) / n
             depth = (1 - frac) * 100 if source == "hyd" else frac * 100
@@ -714,7 +701,7 @@ class ProjectResults:
         if not mesh: return None, None
         cx = np.array([np.nan if v is None else v for v in mesh["centroids"][0]], float)
         cy = np.array([np.nan if v is None else v for v in mesh["centroids"][1]], float)
-        dx = (cx - lon) * 111320 * np.cos(np.radians(lat))
+        dx = (cx - lon) * constants.M_PER_DEG * np.cos(np.radians(lat))
         dy = (cy - lat) * 110540
         d = np.hypot(dx, dy)
         if not np.isfinite(d).any(): return None, None
@@ -726,8 +713,7 @@ class ProjectResults:
         if mname is None: return f"No {source.upper()} map variable for '{name}'"
         ds = self.ds(f"{source}_map")
         if ds is None: raise ValueError(f"Cannot open dataset")
-        da = ds[mname]
-        td, fd = time_dim(da), face_dim(da)
+        da = ds[mname]; td, fd = time_dim(da), face_dim(da)
         ld = layer_dim(da, exclude=[td, fd])
         if fd is None or ld is None or ld not in da.dims:
             return f"'{name}' has no vertical layers (2D result)"
@@ -744,11 +730,9 @@ class ProjectResults:
         tidx = self.time_index(source, when)
         fi = self.waq_face_index(i) if source == "waq" and mesh["source"] == "hyd_map" else i
         vals = np.asarray(da.isel({td: tidx, fd: fi}).values, float).ravel()
-        n = len(vals)
-        frac = (np.arange(n) + 0.5) / n 
+        n = len(vals); frac = (np.arange(n) + 0.5) / n 
         rel = (1 - frac) if source == "hyd" else frac   # HYD: botom -> surface; WAQ: surface -> bottom
-        wd, unit_depth = None, "% depth"
-        hmap = self.ds("hyd_map")
+        wd, unit_depth = None, "% depth"; hmap = self.ds("hyd_map")
         if hmap is not None and "mesh2d_waterdepth" in hmap.data_vars and hmap.sizes.get("mesh2d_nFaces") == da.sizes[fd]:
             try:
                 tz = self.time_index("hyd", self.times(source)[tidx])
@@ -760,8 +744,7 @@ class ProjectResults:
         times = self.times(source)
         return {"station": station, "time": _iso(times[tidx]), "depth": [_r(depth[k], 2) for k in order],
             "values": [_r(vals[k], 4) for k in order], "depth_unit": unit_depth, "from": "map",
-            "cell": i, "cell_distance_m": _r(dist, 0), "source": source, "name": name, **var_meta(source, name)
-        }
+            "cell": i, "cell_distance_m": _r(dist, 0), "source": source, "name": name, **var_meta(source, name)}
     
     def profile(self, source: str, name: str, station: str, when) -> dict | None:
         res = self._profile_his(source, name, station, when)
@@ -801,8 +784,7 @@ class ProjectResults:
                     for dim, size in d.sizes.items():
                         dim_name = str(dim)
                         if dim_name in ("laydim",) or "nLayers" in dim_name: n_layers = int(size)
-            return {
-                "available": his is not None or mp is not None,
+            return {"available": his is not None or mp is not None,
                 "scenario": self.hyd_name if source == "hyd" else self.waq_name,
                 "model_type": self.waq_model if source == "waq" else "D-Flow FM",
                 "start": _iso(t[0]) if len(t) else None, "end": _iso(t[-1]) if len(t) else None,
@@ -810,8 +792,7 @@ class ProjectResults:
                 "step_minutes": _r((t[1] - t[0]).total_seconds() / 60, 1) if len(t) > 1 else None,
                 "has_his": his is not None, "has_map": mp is not None,
                 "files": {k: os.path.basename(v) for k, v in self.paths.items() if v and k.startswith(source)},
-                "synthetic": bool(source == "waq" and self._synthetic()),
-            }
+                "synthetic": bool(source == "waq" and self._synthetic())}
         return {"hyd": block("hyd"), "waq": block("waq")}
 
     def _synthetic(self):
@@ -821,13 +802,12 @@ class ProjectResults:
 
 def waq_scenarios(project_name: str) -> dict:
     """WAQ scenarios with results (output/WAQ/<name>_his|_map.zarr|.nc + <name>.json) for the quick switch on the dashboard.
-    hyd_params = [HYD his, HYD map] – the same parameters Visualization sends to /setup_database."""
-    pr = ProjectResults(project_name)
-    out = []
+    hyd_params = [HYD his, HYD map] - the same parameters Visualization sends to /setup_database."""
+    pr, out = ProjectResults(project_name), []
     if os.path.isdir(pr.waq_dir):
         files = set(os.listdir(pr.waq_dir))
         names = sorted({f.rsplit("_", 1)[0] for f in files
-                        if f.endswith(("_his.zarr", "_map.zarr", "_his.nc", "_map.nc"))})
+            if f.endswith(("_his.zarr", "_map.zarr", "_his.nc", "_map.nc"))})
         for n in names:
             meta = os.path.join(pr.waq_dir, f"{n}.json")
             if not os.path.exists(meta): continue                 # Visualization also lists only scenarios that have <name>.json
@@ -843,12 +823,10 @@ def waq_scenarios(project_name: str) -> dict:
 
 def catalog(project_name: str) -> dict:
     pr = ProjectResults(project_name); info = pr.info()
-    return {
-        "project": project_name, "info": info, "has_results": pr.has_hyd or pr.has_waq,
+    return {"project": project_name, "info": info, "has_results": pr.has_hyd or pr.has_waq,
         "map_variables": pr.map_variables("hyd") + pr.map_variables("waq"),
         "his_variables": pr.his_variables("hyd") + pr.his_variables("waq"),
         "stations": {"hyd": pr.stations("hyd"), "waq": pr.stations("waq")},
         "sources": pr.sources(), "version": pr.version(), 
         "times": {s: [_iso(t) for t in pr.times(s)] for s in ("hyd", "waq")},
-        "generated": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
-    }
+        "generated": datetime.now().strftime("%Y-%m-%dT%H:%M:%S")}

@@ -64,10 +64,8 @@ async def check_download_status(request: Request, user=Depends(functions.basic_a
     status, message = info.get("status", "idle"), info.get("message", "")
     if status == "running" and not _is_active(info):
         status, message = "failed", "The previous task stopped responding (the server may have been restarted). You can start again."
-    return JSONResponse({
-        "status": status, "message": message, "results": info.get("results", []),
-        "cancelled": bool(info.get("cancelled")), "cancelling": status == "running" and bool(info.get("cancel")),
-    })
+    return JSONResponse({"status": status, "message": message, "results": info.get("results", []),
+        "cancelled": bool(info.get("cancelled")), "cancelling": status == "running" and bool(info.get("cancel"))})
 
 @router.post("/save_client")
 async def save_client(request: Request, user=Depends(functions.basic_auth)):
@@ -135,10 +133,8 @@ def init_station(body: dict = Depends(functions.json_body), user=Depends(functio
             if 'geoX' in station.columns: station = station.drop(columns=['geoX'])
             if 'geoY' in station.columns: station = station.drop(columns=['geoY'])
             station = station.to_crs('EPSG:4326')
-            station = station[
-                station['name'].notna() & station['type'].notna() &
-                (station['name'] != '') & (station['type'] != '')
-            ]
+            station = station[station['name'].notna() & station['type'].notna() &
+                (station['name'] != '') & (station['type'] != '')]
             station = station.dropna(subset=['name', 'type'], how='any')
             with open(path, 'wb') as f: pickle.dump(station, f)
         else:
@@ -352,11 +348,10 @@ async def cds_clear_queue(request: Request, user=Depends(functions.basic_auth)):
             f"{', '.join(k.split(':', 1)[1] for k in still_running)}.")
     parts.append(f"Removed {n} queued/running ERA5 request(s) from CDS.")
     return JSONResponse({"status": "ok", "message": " ".join(parts),
-        "cancelled": cancelled, "removed": n}
-    )
+        "cancelled": cancelled, "removed": n})
 
 @router.post("/upload_era5_csv")
-def upload_era5_csv(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
+def upload_era5_csv(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         path = os.path.join(PROJECT_ROOT, project_name, body.get('fileName'))
@@ -464,10 +459,8 @@ def save_weather_csv(body: dict = Depends(functions.json_body)):
                 zip_file.writestr(f"{name}.csv", header.getvalue() + station_df.to_csv(index=False))
         # Move pointer to beginning
         zip_buffer.seek(0)
-        return StreamingResponse(
-            zip_buffer, media_type='application/zip',
-            headers={'Content-Disposition': 'attachment; filename="weather_data.zip"'}
-        )
+        return StreamingResponse(zip_buffer, media_type='application/zip',
+            headers={'Content-Disposition': 'attachment; filename="weather_data.zip"'})
     except Exception as e: functions.error('/save_weather_csv', e)
 
 @router.post("/nve_parameters")
@@ -512,9 +505,7 @@ async def stations_nve(request: Request, user=Depends(functions.basic_auth)):
             def _fetch():                                 # download + parse + GeoJSON: worker thread
                 response = requests.get(url, headers=headers, timeout=30); response.raise_for_status()
                 df = pd.DataFrame(response.json()["data"])
-                gdf = gpd.GeoDataFrame(
-                    df, geometry=gpd.points_from_xy(x=df['longitude'], y=df['latitude']), crs='EPSG:4326'
-                )
+                gdf = gpd.GeoDataFrame(df, geometry=gpd.points_from_xy(x=df['longitude'], y=df['latitude']), crs='EPSG:4326')
                 gdf = gdf.dropna(subset=['geometry'], how='any')
                 if gdf.empty: return None
                 return {'length': len(gdf), 'point': functions.clean_json_value(json.loads(gdf.to_json()))}
@@ -538,14 +529,12 @@ async def download_nve(request: Request, user=Depends(functions.basic_auth)):
         if _is_active(processes.get(key_process)):
             return JSONResponse({"status": "running", "message": "Data downloading in progress."})
         now = time.time()
-        processes[key_process] = {"status": "running", "message": "Preparing NVE data download...",
-            "started_at": now, "heartbeat": now}
+        processes[key_process] = {"status": "running", "message": "Preparing NVE data download...", "started_at": now, "heartbeat": now}
         _start_job(key_process, data_functions.nve_downloader,
             (key, api_key, url, dir, processes, key_process, ids,
                 columns, variables, interval, start, end, time_zone, 
                 body.get('logFile'), bool(body.get('waterTemp', False))
-            )
-        )
+            ))
     return JSONResponse({"status": "ok", "message": "Weather downloading started"})
 
 @router.post("/download_met")
@@ -567,7 +556,7 @@ async def download_met(request: Request, user=Depends(functions.basic_auth)):
         _start_job(key_process, data_functions.met_downloader,
             (key, api_key, url, dir, processes, key_process, ids, columns,
                 variables, start, end, time_zone, body.get('logFile')
-        ))
+            ))
     return JSONResponse({"status": "ok", "message": "Weather downloading started"})
 
 @router.post("/download_dem")
@@ -581,10 +570,8 @@ async def download_dem(request: Request, user=Depends(functions.basic_auth)):
         top_left = ast.literal_eval(body.get('topLeft'))
         bottom_right = ast.literal_eval(body.get('bottomRight'))
         wgs84_crs, crs = "EPSG:4326", "EPSG:25833"
-        lat1, lon1 = map(float, top_left)
-        lat2, lon2 = map(float, bottom_right)
-        xmin, xmax = sorted([lon1, lon2])
-        ymin, ymax = sorted([lat1, lat2])
+        lat1, lon1 = map(float, top_left); lat2, lon2 = map(float, bottom_right)
+        xmin, xmax = sorted([lon1, lon2]); ymin, ymax = sorted([lat1, lat2])
         gdf_WGS84 = gpd.GeoDataFrame(geometry=[box(xmin, ymin, xmax, ymax)], crs=wgs84_crs)
         target_crs = gdf_WGS84.estimate_utm_crs()
         if target_crs is None:
@@ -665,9 +652,8 @@ async def start_download_soil(request: Request, user=Depends(functions.basic_aut
         processes[key_process] = {"status": "running", "message": "Preparing soil data download ...",
             "started_at": now, "heartbeat": now}
         _start_job(key_process, flow_functions.soil_downloader,
-            (project_name, processes, key_process, flow_name,
-                soil_source, water_area, terrain_path, catchment_path, body.get('logFile')
-        ))
+            (project_name, processes, key_process, flow_name, soil_source, water_area, terrain_path, catchment_path, body.get('logFile'))
+        )
     return JSONResponse({'status': 'ok', 'message': "Soil downloading started."})
 
 @router.post("/start_download_weather")
@@ -748,8 +734,7 @@ async def wflow_model(request: Request, user=Depends(functions.basic_auth)):
                 params_input, params_output = body.get('params_input'), body.get('params_output')
                 lat, lon, time_zone = float(body.get('lat')), float(body.get('lon')), body.get('timeZone')
                 df = pd.DataFrame({'id': ['outlet'], 'lat': [lat], 'lon': [lon]})
-                df = df[['id','lat','lon']]
-                df['id'] = df['id'].astype(str)
+                df = df[['id','lat','lon']]; df['id'] = df['id'].astype(str)
                 data_lib = [os.path.normpath(des_path)]
                 lulc_fn, lulc_mapping, lai_fn = 'corine', 'corine_mapping', 'lai_corine'
                 strord_path = os.path.normpath(os.path.join(flow_dir, 'hydro', "strord.tif"))

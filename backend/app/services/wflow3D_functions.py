@@ -89,8 +89,7 @@ def terrain(project: str, flow: str) -> tuple[bytes, dict]:
                 raise FileNotFoundError(f"Static grid not found: {p['static']}")
             with xr.open_dataset(p["static"]) as st:
                 name = _pick(st, constants.ELEV_NAMES)
-                if name is None:
-                    raise ValueError(f"Static grid has no elevation variable ({', '.join(constants.ELEV_NAMES)})")
+                if name is None: raise ValueError(f"Static grid has no elevation variable ({', '.join(constants.ELEV_NAMES)})")
                 xn, yn = _xy_names(st)
                 da = st[name].squeeze(drop=True).transpose(yn, xn)
                 LON, LAT = _viewer_lonlat(g)
@@ -101,8 +100,7 @@ def terrain(project: str, flow: str) -> tuple[bytes, dict]:
             z = _fill_nearest(z).astype(np.float32)
             np.save(path, z)
             info = {"version": meta.get("version"), "source": name, "zmin": float(np.nanmin(z)),
-                "zmax": float(np.nanmax(z)), "filled_fraction": round(nodata, 4), "nx": g["nx"], "ny": g["ny"]
-            }
+                "zmax": float(np.nanmax(z)), "filled_fraction": round(nodata, 4), "nx": g["nx"], "ny": g["ny"]}
             with open(info_path, "w", encoding="utf-8") as f: json.dump(info, f)
         z = np.load(path)
     return np.ascontiguousarray(z, dtype="<f4").tobytes(), info
@@ -189,9 +187,7 @@ def _precip_series(model: str, meta: dict, p: dict) -> dict:
             agg = mmh.reindex(times, method="nearest", tolerance=pd.Timedelta(hours=max(step_h, fstep_h)))
             vals = [None if not np.isfinite(x) else round(float(x), 4) for x in agg.values]
             if not any(x is not None and x > 0 for x in vals): continue
-            return {"source": f"{kind}:{os.path.basename(files[0])}:{vn}", "mm_h": vals,
-                "max_mm_h": float(max(x or 0 for x in vals))
-            }
+            return {"source": f"{kind}:{os.path.basename(files[0])}:{vn}", "mm_h": vals, "max_mm_h": float(max(x or 0 for x in vals))}
         except Exception as e:                                   # rainfall is only an extra
             print(f"wflow3d precip: {files[0]}: {e}")
         finally: ds.close()
@@ -206,8 +202,7 @@ def scene(project: str, flow: str) -> dict:
             if out.get("version") == meta.get("version") and out.get("format") == constants.SCENE_VERSION: return out
         out = {"format": constants.SCENE_VERSION, "version": meta.get("version"), "flow": flow,
             "times": meta["times"], "step_hours": meta.get("step_hours"),
-            "outlets": [], "discharge_var": None, "precip": None, "area_km2": None, "notes": []
-        }
+            "outlets": [], "discharge_var": None, "precip": None, "area_km2": None, "notes": []}
         g = meta["grid"]
         mask = np.load(os.path.join(cache, "mask.npy"))
         out["area_km2"] = round(int((mask > 0).sum()) * g["res_m"] ** 2 / 1e6, 2)
@@ -236,16 +231,13 @@ def scene(project: str, flow: str) -> dict:
             for n, (sid, k, sc) in enumerate(picks):
                 lon, lat = feats[k]["geometry"]["coordinates"][0]
                 s = rows.column(k)
-                out["outlets"].append({
-                    "id": n + 1, "subcatchment": sid, "river_id": k, "lon": lon, "lat": lat,
+                out["outlets"].append({"id": n + 1, "subcatchment": sid, "river_id": k, "lon": lon, "lat": lat,
                     "upstream_area_km2": round(sc, 3) if rc is not None and rc["uparea"] is not None else None,
                     "series": [None if not np.isfinite(x) else round(float(x), 5) for x in s],
                     "peak": float(np.nanmax(s)) if np.isfinite(s).any() else None,
-                    "t_peak": meta["times"][int(np.nanargmax(s))] if np.isfinite(s).any() else None,
-                })
+                    "t_peak": meta["times"][int(np.nanargmax(s))] if np.isfinite(s).any() else None})
             if rc is None: out["notes"].append("Sub-basin map not matched: outlets chosen by mean discharge.")
-        else:
-            out["notes"].append("No river variable in the Wflow output: no hydrographs.")
+        else: out["notes"].append("No river variable in the Wflow output: no hydrographs.")
         try: out["precip"] = _precip_series(model, meta, p)
         except Exception as e: out["notes"].append(f"Precipitation not available: {e}")
         with open(path, "w", encoding="utf-8") as f: json.dump(out, f)
@@ -262,5 +254,4 @@ def river_series(project: str, flow: str, river_id: int, var: Optional[str] = No
         lon, lat = json.load(f)["features"][river_id]["geometry"]["coordinates"][0]
     s = fc.NpyRows(os.path.join(p["cache"], f"river_{var}.npy")).column(river_id)
     return {"river_id": river_id, "var": var, "units": meta["variables"][var].get("units"), "lon": lon, "lat": lat,
-        "series": [None if not np.isfinite(x) else round(float(x), 5) for x in s]
-    }
+        "series": [None if not np.isfinite(x) else round(float(x), 5) for x in s]}

@@ -238,7 +238,7 @@ def initial_check(project_dir: str, project_name: str, measured_utc: pd.DataFram
     if dtuser and dtuser > 3600:
         warns.append(f"DtUser = {dtuser:g} s: meteorological forcing is only updated every {dtuser / 3600:g} h, "
             "which removes the daily heating/cooling cycle.")
-        suggestions.append({"key": "DtUser", "value": "3600.", "note": "Update external forcing every hour"})
+        suggestions.append({"key": "DtUser", "value": "600.", "note": "Update external forcing every 10 minutes"})
     if model["anglon"] in (0, 0.0) and model["anglat"]:
         lonlat = None
         try:
@@ -247,7 +247,7 @@ def initial_check(project_dir: str, project_name: str, measured_utc: pd.DataFram
         except Exception: lonlat = None
         warns.append("AngLon = 0: the longitude is used for the solar position in the heat flux model.")
         suggestions.append({"key": "AngLon", "value": f"{lonlat[0]:.3f}" if lonlat else "",
-            "note": "Longitude of the lake (deg E)" + ("" if lonlat else " – please fill in")})
+            "note": "Longitude of the lake (deg E)" + ("" if lonlat else " - please fill in")})
     if kmx and kmx < 20:
         depth_hint = f" (observations go down to {obs['max_depth']:.0f} m)" if obs else ""
         warns.append(f"Kmx = {kmx} vertical layers{depth_hint}: too coarse for a stratified lake - "
@@ -327,8 +327,7 @@ def scenario_run_status(scenario_dir: str) -> dict:
     done = [i for i in ids if os.path.exists(os.path.join(scenario_dir, str(i), constants.COMPLETED_FLAG))]
     done_set = set(done); pending = [i for i in ids if i not in done_set]
     return {"total": len(ids), "first": ids[0] if ids else None, "last": ids[-1] if ids else None,
-        "done": done, "pending": pending, "next": pending[0] if pending else None
-    }
+        "done": done, "pending": pending, "next": pending[0] if pending else None}
 
 def find_his(case_dir: str):
     for pat in ("output/*_his.nc", "DFM_OUTPUT*/*_his.nc", "*/*_his.nc"):
@@ -420,7 +419,6 @@ def create_baseline(directory: str) -> str:
         f.writelines(lines)
     return case_dir
 
-# ----------------------------------------------------------------------------------------------
 # Cross-process run lock
 # ----------------------------------------------------------------------------------------------
 # `processes` is an in-memory dict: it is NOT shared between uvicorn workers and it is lost when
@@ -549,7 +547,7 @@ def stop_run(calibration_dir: str, key: str) -> dict:
     write_run_status(calibration_dir, key, {**(st.get("state") or {}), "status": "stopped",
         "message": f"Stopped {len(killed)} leftover solver process(es) of the run started {st.get('started')}."})
     return {"status": "stopped", "message": f"Stopped {len(killed)} of {len(st['solvers'])} leftover solver process(es). "
-        "Their scenarios were not marked as completed – resume to run them again."}
+        "Their scenarios were not marked as completed - resume to run them again."}
 
 def acquire_run_lock(calibration_dir: str, key: str, scenarios: list):
     """Atomically create the lock file. Returns (lock_path, None) or (None, info_of_running_batch)."""
@@ -566,8 +564,7 @@ def acquire_run_lock(calibration_dir: str, key: str, scenarios: list):
             json.dump({"pid": os.getpid(), "key": key, "children": [],
                 "started": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "first": scenarios[0] if scenarios else None, 
-                "last": scenarios[-1] if scenarios else None}, f
-            )
+                "last": scenarios[-1] if scenarios else None}, f)
         return lock_path, None
     return None, active_run(calibration_dir) or {"key": key}
 
@@ -592,9 +589,7 @@ def release_run_lock(lock_path: str) -> None:
             try: os.remove(lock_path)
             except OSError: pass
 
-# ----------------------------------------------------------------
 # Parallel scenario runner
-# ----------------------------------------------------------------
 def cpu_budget() -> int: return cpu_slots.budget()
 
 def default_parallel_config(n_scenarios: int, parallel=None, threads=None) -> tuple:
@@ -613,8 +608,7 @@ def default_parallel_config(n_scenarios: int, parallel=None, threads=None) -> tu
 def _solver_command(mdu_path: str, threads: int):
     """Call dflowfm-cli.exe directly (run_dflowfm.bat relies on 'wmic', removed from recent
     Windows 11 builds, and then sets OMP_NUM_THREADS to the invalid value '-2')."""
-    env = os.environ.copy()
-    env["OMP_NUM_THREADS"] = str(threads)
+    env = os.environ.copy(); env["OMP_NUM_THREADS"] = str(threads)
     root = os.path.normpath(os.path.join(DELFT_PATH, "x64"))
     exe = os.path.join(root, "dflowfm", "bin", "dflowfm-cli.exe")
     if os.path.exists(exe):
@@ -779,8 +773,7 @@ def run_calibration(processes: dict, key: str, scenario_dir: str, scenarios: lis
             with open(flag, 'w', encoding='utf-8') as f: f.write(datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
             fc(f"[COMPLETED] Scenario {case_id} in {hours:.2f} h")
         else: fc(f"[FAILED] Scenario {case_id}: {mdu_path}, exit code={return_code}")
-        flush_log()
-        results[case_id] = ok; update_progress()
+        flush_log(); results[case_id] = ok; update_progress()
     try:
         parallel, threads = default_parallel_config(total, parallel, threads)
         fc(); fc("=" * 80); fc("[SIMULATION STARTED]"); fc("=" * 80)
@@ -849,10 +842,8 @@ def _normalize_params(values) -> dict:
 
 def _find_mdu_file(input_dir: str):
     if not os.path.isdir(input_dir): return None
-    mdu_files = sorted(
-        f for f in os.listdir(input_dir)
-        if f.lower().endswith('.mdu') and os.path.isfile(os.path.join(input_dir, f))
-    )
+    mdu_files = sorted(f for f in os.listdir(input_dir)
+        if f.lower().endswith('.mdu') and os.path.isfile(os.path.join(input_dir, f)))
     return os.path.join(input_dir, mdu_files[0]) if mdu_files else None
 
 def _validate_params(base_lines: list, names) -> list:
@@ -990,11 +981,9 @@ def split_temp_from_depth(df:pd.DataFrame, depths:list, time_col:str, upper:floa
         gap = pd.to_datetime(df[time_col]).diff() > pd.Timedelta(hours=1)
         df['new_profile'] = jump_up | gap
         df['profile_id'] = df['new_profile'].cumsum()
-        obs_df = (
-            df.groupby("profile_id", group_keys=False)
+        obs_df = (df.groupby("profile_id", group_keys=False)
             .apply(lambda g: _interpolate_profile_to_depths(g, depths, time_col))
-            .sort_values(time_col).reset_index(drop=True)
-        )
+            .sort_values(time_col).reset_index(drop=True))
         return obs_df.replace({np.nan: None})
     except Exception: return pd.DataFrame()
 
@@ -1015,8 +1004,7 @@ def _cast_outliers(d: pd.DataFrame, time_col: str, n_sigma: float) -> pd.Series:
     bad cast or a bad block of depths is found too). A strong deviation is still kept when it can be explained
     by a vertical displacement of the water column (upwelling, internal waves): the same temperature exists in
     most reference casts within QC_MAX_DISPLACEMENT metres of that depth."""
-    flag = pd.Series(False, index=d.index)
-    casts = []
+    flag, casts = pd.Series(False, index=d.index), []
     for _, g in d.groupby(_profile_ids(d, time_col)):
         prof = g.groupby("depth")["temperature"].median().sort_index()      # depth-sorted, duplicates merged
         casts.append((g[time_col].median(), prof.index.to_numpy(float), prof.to_numpy(float), g.index))
@@ -1104,16 +1092,14 @@ def score_depths(df_sim: pd.DataFrame, obs_df: pd.DataFrame, depths: list, time_
             obs_series = obs_series.set_index(time_col).sort_index()
             obs_series = obs_series[~obs_series.index.duplicated(keep='first')]
             obs_series[obs_col] = obs_series[obs_col].astype(float)
-            obs_clean = obs_series
-            comb = sim[[sim_col]].reindex(sim.index.union(obs_clean.index)).sort_index()
+            comb = sim[[sim_col]].reindex(sim.index.union(obs_series.index)).sort_index()
             comb[sim_col] = comb[sim_col].interpolate(method="time", limit_area="inside")
-            aligned = comb.loc[obs_clean.index, [sim_col]].join(obs_clean).dropna()
+            aligned = comb.loc[obs_series.index, [sim_col]].join(obs_series).dropna()
             if len(aligned) > 0:
                 diff = aligned[sim_col] - aligned[obs_col]
                 row.update(n=int(len(aligned)), rmse=float(np.sqrt((diff ** 2).mean())), bias=float(diff.mean()),
                     mae=float(diff.abs().mean()), r2=float(r2_score(aligned[obs_col], aligned[sim_col])) 
-                        if len(aligned) > 1 else np.nan
-                )
+                        if len(aligned) > 1 else np.nan)
         out.append(row)
     return out
 
@@ -1167,10 +1153,8 @@ def get_station_from_his_file(his_path: str) -> list:
     if not his_path or not os.path.exists(his_path): return []
     ds = xr.open_zarr(his_path) if his_path.endswith(".zarr") else xr.open_dataset(his_path)
     with ds:
-        names = [
-            n.decode('utf-8').strip() if isinstance(n, bytes) else str(n).strip()
-            for n in ds['station_name'].values
-        ]
+        names = [n.decode('utf-8').strip() if isinstance(n, bytes) else str(n).strip()
+            for n in ds['station_name'].values]
     return names
 
 def target_score(target_method: str, obs: pd.Series, sim: pd.Series) -> float:
@@ -1185,8 +1169,7 @@ def _feature_transform(X: pd.DataFrame, log_cols: list) -> pd.DataFrame:
         if c in X: X[c] = np.log10(np.clip(X[c].astype(float), 1e-300, None))
     return X
 
-def surrogate_model(processes: dict, key: str, df: pd.DataFrame,
-    model: str, directory: str, log_path: str) -> None:
+def surrogate_model(processes: dict, key: str, df: pd.DataFrame, model: str, directory: str, log_path: str) -> None:
     fc = functions.append_log
     try:
         fc(log_path, "Building surrogate model..."); fc(log_path, "="*50)
@@ -1202,9 +1185,7 @@ def surrogate_model(processes: dict, key: str, df: pd.DataFrame,
         if log_cols: fc(log_path, f"Log10-transformed inputs: {log_cols}")
         Xt = _feature_transform(X, log_cols)
         if model == "gaussian-process":
-            scaler_X = StandardScaler()
-            X_scaled = scaler_X.fit_transform(Xt)
-            d = X.shape[1]
+            scaler_X = StandardScaler(); X_scaled = scaler_X.fit_transform(Xt); d = X.shape[1]
             kernels_to_test = [
                 (C(1.0, (1e-3, 1e3)) * RBF(np.ones(d), (1e-3, 1e2)), 'RBF (ARD)'),
                 (C(1.0, (1e-3, 1e3)) * RBF(np.ones(d), (1e-2, 1e2)) + WhiteKernel(1e-3, (1e-10, 1e-1)), 'RBF (ARD) + White'),
@@ -1224,9 +1205,7 @@ def surrogate_model(processes: dict, key: str, df: pd.DataFrame,
                     best_ll, best_kernel, best_name = gpr.log_marginal_likelihood_value_, kernel_obj, k_name
             fc(log_path, f"Best kernel: {best_name}")
             def make():
-                return GaussianProcessRegressor(
-                    kernel=best_kernel, n_restarts_optimizer=30, alpha=1e-6, normalize_y=True, random_state=42
-                )
+                return GaussianProcessRegressor( kernel=best_kernel, n_restarts_optimizer=30, alpha=1e-6, normalize_y=True, random_state=42)
             cv = LeaveOneOut() if len(y) <= 60 else KFold(n_splits=5, shuffle=True, random_state=42)
             cv_rmse = cv_r2 = None
             try:
@@ -1254,7 +1233,7 @@ def surrogate_model(processes: dict, key: str, df: pd.DataFrame,
                     pickle.dump(data, f)
             with open(os.path.join(model_dir, constants.FEATURES_FILE), "w", encoding="utf-8") as f:
                 json.dump({"columns": list(X.columns), "log10": log_cols, "kernel": best_name,
-                           "cv_rmse": cv_rmse, "cv_r2": cv_r2, "target": col_name}, f, indent=2)
+                    "cv_rmse": cv_rmse, "cv_r2": cv_r2, "target": col_name}, f, indent=2)
             fc(log_path, f"Saved model: {model_dir}.")
             fc(log_path, "="*50); fc(log_path, "Model training completed.")
             processes[key]["status"] = "finished"
@@ -1277,10 +1256,8 @@ def optuna_callback(study, trial, processes, key, log_path):
     if trial.value is None:
         functions.append_log(log_path, f"Trial {trial.number}: {trial.state.name}")
     else:
-        functions.append_log(log_path,
-            f"Trial {trial.number}: value={trial.value:.6f}, "
-            f"best={study.best_value:.6f}, params={trial.params}"
-        )
+        functions.append_log(log_path, f"Trial {trial.number}: value={trial.value:.6f}, "
+            f"best={study.best_value:.6f}, params={trial.params}")
     info = processes.get(key)
     if info is None: study.stop(); return
     info["current"] = trial.number + 1
@@ -1303,18 +1280,14 @@ def run_optuna(processes: dict, key: str, direction: str,
                 log_cols = json.load(f).get("log10", [])
         params = {name: parameters[name] for name in scaler.feature_names_in_}
         optuna_func = partial(optuna_objective, scaler_x=scaler, model=model, p_ranges=params, log_cols=log_cols)
-        study = optuna.create_study(
-            sampler=optuna.samplers.TPESampler(seed=42), direction=direction,
-            study_name='delft3d_fm_calibration'
-        )
+        study = optuna.create_study(sampler=optuna.samplers.TPESampler(seed=42), 
+            direction=direction, study_name='delft3d_fm_calibration')
         callback = partial(optuna_callback, processes=processes, key=key, log_path=log_path)
         study.optimize(optuna_func, n_trials=iterations, callbacks=[callback])
-        df_trials = study.trials_dataframe()
-        df_trials.to_csv(optuna_path)
+        df_trials = study.trials_dataframe(); df_trials.to_csv(optuna_path)
         try:
             importance = optuna.importance.get_param_importances(
-                study, evaluator=MeanDecreaseImpurityImportanceEvaluator()
-            )
+                study, evaluator=MeanDecreaseImpurityImportanceEvaluator())
         except Exception:
             param_cols = [c for c in df_trials.columns if c.startswith('params_')]
             X_tr = df_trials[param_cols].fillna(df_trials[param_cols].mean())
@@ -1327,12 +1300,10 @@ def run_optuna(processes: dict, key: str, direction: str,
         with open(importance_path, 'w', encoding='utf-8') as f:
             json.dump(sorted_importance, f, indent=4)
         processes[key]["best_params"] = study.best_params
-        processes[key]["status"] = "finished"
-        processes[key]["message"] = "Optimization completed."
+        processes[key]["status"], processes[key]["message"] = "finished", "Optimization completed."
     except Exception as e:
         if processes.get(key):
-            processes[key]["status"] = "failed"
-            processes[key]["message"] = f"Internal error: {e}"
+            processes[key]["status"], processes[key]["message"] = "failed", f"Internal error: {e}"
         functions.append_log(log_path, f"[INTERNAL ERROR] {e}")
 
 # Comparison
@@ -1366,5 +1337,4 @@ def compare_run(his_file, station, depths, obs_df, t_start, t_end, time_col, tim
     total = compute_weighted_rmse(depths, rmses)
     return {"sim": sim_df.replace({np.nan: None}).to_dict(orient="records"), "merge": merge, "metrics": metrics,
         "rmse": None if not np.isfinite(total) else round(total, 3),
-        "min_max": [float(lo), float(hi)] if np.isfinite(lo) else [None, None]
-    }
+        "min_max": [float(lo), float(hi)] if np.isfinite(lo) else [None, None]}

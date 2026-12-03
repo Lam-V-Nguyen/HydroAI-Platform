@@ -148,15 +148,15 @@
                                     <input type="text" id="hyd-source-lon" placeholder="Longitude (°)">
                                 </div>
                                 <div class="field-inline">
+                                    <label for="hyd-source-min-depth" style="width: 220px;">Min. Depth at Source (m):</label>
+                                    <input type="text" id="hyd-source-min-depth" placeholder="Min. depth" value="1">
+                                    <button type="button" id="hyd-source-snap-btn">Snap Source to Grid</button>
+                                </div>
+                                <div class="field-inline">
                                     <label for="hyd-source-salinity" style="width: 220px;">Initial Water Salinity (ppt):</label>
                                     <input type="text" id="hyd-source-salinity" placeholder="Salinity" value="0.02">
                                 </div>
                                 <button type="button" id="hyd-source-compute-btn">Recompute Discharge</button>
-                                <div class="field-inline">
-                                    <label for="hyd-source-min-depth" style="width: 220px;">Min. Depth at Source (m):</label>
-                                    <input type="text" id="hyd-source-min-depth" placeholder="Min. depth" value="1">
-                                </div>
-                                <button type="button" id="hyd-source-snap-btn">Snap Source to Grid</button>
                             </div>
                         </div>
                         <div class="tile" id="hyd-source-container" style="grid-column: span 8; display: none;">

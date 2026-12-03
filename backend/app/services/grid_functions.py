@@ -63,8 +63,7 @@ def initLakes(lake_path=None, depth_path=None):
             lake_db['name'] = lake_db['name'].fillna('Unnamed Lake')
             lake_db['region'] = lake_db['region'].where(
                 lake_db['region'].notna(),
-                'Unknown Municipality' + lake_db["id"].fillna(-1).astype(int).map(str)
-            )
+                'Unknown Municipality' + lake_db["id"].fillna(-1).astype(int).map(str))
             lake_db['id'] = lake_db['id'].astype('int64')
         with open(lake_path, 'wb') as f: pickle.dump(lake_db, f)
     if depth_path is not None:
@@ -136,12 +135,10 @@ def build_triangular_mesh(x, y, scale=None, timeout=120) -> MeshKernel:
                 if not p.is_alive():
                     raise GridError(
                         f"Mesh generation crashed (exit code {p.exitcode})."
-                        "\nCheck the polygon or try a bigger value of 'Level'."
-                        )
+                        "\nCheck the polygon or try a bigger value of 'Level'.")
                 if time.monotonic() > deadline:
                     raise GridError(f"Mesh generation did not finish within {timeout} s."
-                        "\nUse a larger scale factor or fewer vertexes."
-                    )
+                        "\nUse a larger scale factor or fewer vertexes.")
     finally:
         if p.is_alive(): p.terminate()
         p.join(5)
@@ -163,6 +160,17 @@ def to_bed_level(z) -> tuple[np.ndarray, bool]:
         return z, True
     return z, False
 
+def apply_min_depth(z, min_depth: float) -> tuple[np.ndarray, int]:
+    """Lower every node shallower than min_depth to bed level -min_depth (z positive upward).
+    Shoreline nodes at exactly 0 m give cells with bed = water level: they flip wet/dry as mm-thin films,
+    get heat flux and are clipped by Tempmin ("Min. temperature limited"). Returns (bed level, nodes changed)."""
+    z = np.asarray(z, dtype=np.float64)
+    if not min_depth or min_depth <= 0: return z, 0
+    shallow = np.isfinite(z) & (z != constants.FILL_DBL) & (z > -min_depth)
+    if not shallow.any(): return z, 0
+    z = z.copy(); z[shallow] = -float(min_depth)
+    return z, int(shallow.sum())
+
 def netCDF_creator(mk: MeshKernel, depth: gpd.GeoDataFrame | None = None):
     mesh = mk.mesh2d_get()
     node_x, node_y = mesh.node_x, mesh.node_y
@@ -170,18 +178,15 @@ def netCDF_creator(mk: MeshKernel, depth: gpd.GeoDataFrame | None = None):
         if depth.crs is None: depth = depth.set_crs("EPSG:4326")
         crs_str = CRS.from_user_input(depth.crs).to_string()
         temp_grid = gpd.GeoDataFrame(geometry=gpd.points_from_xy(node_x, node_y), crs=depth.crs)
-        node_z = functions.interpolation_Z(
-            temp_grid, np.asarray(depth["geometry"].x), np.asarray(depth["geometry"].y),
-            np.asarray(depth["depth"].values, dtype=float), n_neighbors=2, geo_type='point',
-        )
+        node_z = functions.interpolation_Z(temp_grid, np.asarray(depth["geometry"].x), 
+            np.asarray(depth["geometry"].y), np.asarray(depth["depth"].values, dtype=float), n_neighbors=2, geo_type='point')
         node_z, _ = to_bed_level(node_z)
     else: crs_str, node_z = "EPSG:4326", np.zeros(len(node_x))
     # Convert to Ugrid
     grid_uds = meshkernel_to_Ugrid(mk, crs_str)
     grid_uds['mesh2d_node_z'] = (("mesh2d_nNodes",), da.from_array(np.asarray(node_z, dtype=np.float64)))
     grid_uds.attrs.update({ "institution": 'Private', "references": 'vanlnNTNU@gmail.com',
-        "Conventions": "CF-1.8 UGRID-1.0 Deltares-0.10"}
-    )
+        "Conventions": "CF-1.8 UGRID-1.0 Deltares-0.10"})
     return grid_uds
 
 def ugrid_to_wgs84(ds: xr.Dataset, src_crs: str) -> xr.Dataset:
@@ -201,9 +206,6 @@ def ugrid_to_wgs84(ds: xr.Dataset, src_crs: str) -> xr.Dataset:
     return ds
 
 def remove_small_flow_edges(mk: MeshKernel, threshold: float = constants.SMALL_FLOW_EDGE_THRESHOLD) -> int:
-    """Xoá các 'small flow link' mà D-Flow FM sẽ báo lỗi (khoảng cách 2 tâm ngoại tiếp quá nhỏ so với kích
-    thước ô; D-Flow FM mặc định Removesmalllinkstrsh = 0.1). Lưới trong mk PHẢI ở hệ mét (UTM).
-    threshold > 0.1 để có biên an toàn. Trả về số ô đã bị xoá."""
     n_before = mk.mesh2d_get().face_x.size
     if mk.mesh2d_get_small_flow_edge_centers(threshold).x_coordinates.size == 0: return 0
     mk.mesh2d_delete_small_flow_edges_and_small_triangles(
@@ -275,9 +277,7 @@ def meshkernel_to_Ugrid(mk: MeshKernel, crs: str):
     crs_obj = CRS.from_user_input(crs)
     if crs_obj.is_geographic: grid_mapping_name = 'latitude_longitude'
     else: grid_mapping_name = 'transverse_mercator'
-    ds["crs"] = xr.DataArray(0,
-        attrs={ "grid_mapping_name": grid_mapping_name, "crs_wkt": crs_obj.to_wkt() }
-    )
+    ds["crs"] = xr.DataArray(0, attrs={ "grid_mapping_name": grid_mapping_name, "crs_wkt": crs_obj.to_wkt()})
     ds["mesh2d_edge_x"] = (("mesh2d_nEdges",), da.from_array(edge_x))
     ds["mesh2d_edge_y"] = (("mesh2d_nEdges",), da.from_array(edge_y))
     ds["mesh2d_edge_nodes"] = (("mesh2d_nEdges", "Two"), da.from_array(edge_nodes))
@@ -292,8 +292,7 @@ def meshkernel_to_Ugrid(mk: MeshKernel, crs: str):
     x_bnd = np.full_like(face_nodes, np.nan, dtype=np.float64)
     y_bnd = np.full_like(face_nodes, np.nan, dtype=np.float64)
     for i in range(nFaces):
-        fn = face_nodes[i]
-        valid = ~np.isnan(fn)
+        fn = face_nodes[i]; valid = ~np.isnan(fn)
         if valid.sum() < 3: continue
         idx = fn[valid].astype(int) - 1
         x_bnd[i, valid] = node_x[idx]
@@ -302,8 +301,7 @@ def meshkernel_to_Ugrid(mk: MeshKernel, crs: str):
     ds["mesh2d_face_y_bnd"] = (("mesh2d_nFaces", "mesh2d_nMax_face_nodes"), da.from_array(y_bnd))
     # ---- UGRID topology variable ----
     ds["mesh2d"] = xr.DataArray(0,
-        attrs={
-            "cf_role": "mesh_topology", "topology_dimension": 2,
+        attrs={"cf_role": "mesh_topology", "topology_dimension": 2,
             "long_name": "Topology data of 2D mesh",
             "node_coordinates": "mesh2d_node_x mesh2d_node_y",
             "node_dimension": "mesh2d_nNodes",
@@ -314,8 +312,7 @@ def meshkernel_to_Ugrid(mk: MeshKernel, crs: str):
             "edge_face_connectivity": "mesh2d_edge_faces",
             "face_dimension": "mesh2d_nFaces",
             "face_coordinates": "mesh2d_face_x mesh2d_face_y",
-            "edge_coordinates": "mesh2d_edge_x mesh2d_edge_y",
-        },
+            "edge_coordinates": "mesh2d_edge_x mesh2d_edge_y"},
     )
     ds["mesh2d"].attrs["grid_mapping"] = "crs"
     ds = ds.set_coords(["mesh2d_node_x", "mesh2d_node_y"])
@@ -340,29 +337,16 @@ def objective_function(trial: optuna.trial.Trial, polygon, space, stop_checker=N
         type_choice = trial.suggest_categorical("mode", space['mode'])
         # 'level' (scale factor) is only used by custom mode -> only sampled there (log scale: range spans decades)
         level = (trial.suggest_float("level", space['level'][0], space['level'][1], log=True)
-            if type_choice == 'custom' else None
-        )
-        outer_iterations = trial.suggest_int(
-            "outer_iterations", space['outer_iterations'][0], space['outer_iterations'][1]
-        )
-        boundary_iterations = trial.suggest_int(
-            "boundary_iterations", space['boundary_iterations'][0], space['boundary_iterations'][1]
-        )
-        inner_iterations = trial.suggest_int(
-            "inner_iterations", space['inner_iterations'][0], space['inner_iterations'][1]
-        )
-        smoothing_factor = trial.suggest_float(
-            "smoothing_factor", space['smoothing_factor'][0], space['smoothing_factor'][1]
-        )
+            if type_choice == 'custom' else None)
+        outer_iterations = trial.suggest_int("outer_iterations", space['outer_iterations'][0], space['outer_iterations'][1])
+        boundary_iterations = trial.suggest_int("boundary_iterations", space['boundary_iterations'][0], space['boundary_iterations'][1])
+        inner_iterations = trial.suggest_int("inner_iterations", space['inner_iterations'][0], space['inner_iterations'][1])
+        smoothing_factor = trial.suggest_float("smoothing_factor", space['smoothing_factor'][0], space['smoothing_factor'][1])
         mk = _start_kernel(type_choice, level, polygon, base_meshes)
-        ortho_params = OrthogonalizationParameters(
-            outer_iterations=outer_iterations, boundary_iterations=boundary_iterations,
-            inner_iterations=inner_iterations, orthogonalization_to_smoothing_factor=smoothing_factor
-        )        
-        mk.mesh2d_compute_orthogonalization(
-            project_to_land_boundary_option=ProjectToLandBoundaryOption.DO_NOT_PROJECT_TO_LANDBOUNDARY,
-            orthogonalization_parameters=ortho_params, land_boundaries=polygon
-        )
+        ortho_params = OrthogonalizationParameters(outer_iterations=outer_iterations, boundary_iterations=boundary_iterations,
+            inner_iterations=inner_iterations, orthogonalization_to_smoothing_factor=smoothing_factor)        
+        mk.mesh2d_compute_orthogonalization(project_to_land_boundary_option=ProjectToLandBoundaryOption.DO_NOT_PROJECT_TO_LANDBOUNDARY,
+            orthogonalization_parameters=ortho_params, land_boundaries=polygon)
         # Score the grid the user will get: the final grid has its small flow links removed (D-Flow FM stops on
         # them), and merging those cells changes the orthogonality around them -> remove them here too
         remove_small_flow_edges(mk); stats = ortho_stats(mk)
@@ -425,9 +409,7 @@ def run_grid_optimization(processes: dict, key: str, iterations: int, polygon:Ge
                     info["status"], info["message"], info["grid"] = "failed", f"Auto grid generation failed: {e}", None
                     return
                 space = {**space, 'mode': [m for m in space['mode'] if m != 'auto']}   # continue with custom only
-        optuna_func = partial(
-            objective_function, polygon=polygon, space=space, stop_checker=stop_checker, base_meshes=base_meshes
-        )
+        optuna_func = partial(objective_function, polygon=polygon, space=space, stop_checker=stop_checker, base_meshes=base_meshes)
         study = optuna.create_study(sampler=optuna.samplers.TPESampler(seed=42), direction="minimize")
         callback = partial(optuna_callback, info=info, n=iterations)
         study.optimize(optuna_func, n_trials=iterations, callbacks=[callback])
@@ -548,8 +530,7 @@ def worst_links(mk: MeshKernel, crs: str, count: int = 10, rings: float = 3.0) -
     if not valid.size: return []
     order = valid[np.argsort(orth[valid])[::-1][:max(1, int(count))]]
     tr = Transformer.from_crs(crs_m, "EPSG:4326", always_xy=True)
-    angle = np.linspace(0, 2 * np.pi, 25)
-    out = []
+    angle, out = np.linspace(0, 2 * np.pi, 25), []
     for i in order:
         cx, cy = float(mesh.edge_x[i]), float(mesh.edge_y[i])
         near = np.hypot(mesh.edge_x - cx, mesh.edge_y - cy) < 2 * length[i]       # local cell size around the link
@@ -684,16 +665,12 @@ def undo_local_optimization(project_cache: dict) -> dict:
 
 def mk_from_params(params, polygon, base_meshes=None):
     mk = _start_kernel(params['mode'], params.get('level'), polygon, base_meshes)
-    ortho_params = OrthogonalizationParameters(
-        outer_iterations=params['outer_iterations'],
+    ortho_params = OrthogonalizationParameters(outer_iterations=params['outer_iterations'],
         boundary_iterations=params['boundary_iterations'],
         inner_iterations=params['inner_iterations'],
-        orthogonalization_to_smoothing_factor=params['smoothing_factor']
-    )
-    mk.mesh2d_compute_orthogonalization(
-        project_to_land_boundary_option=ProjectToLandBoundaryOption.DO_NOT_PROJECT_TO_LANDBOUNDARY,
-        orthogonalization_parameters=ortho_params, land_boundaries=polygon
-    )
+        orthogonalization_to_smoothing_factor=params['smoothing_factor'])
+    mk.mesh2d_compute_orthogonalization(project_to_land_boundary_option=ProjectToLandBoundaryOption.DO_NOT_PROJECT_TO_LANDBOUNDARY,
+        orthogonalization_parameters=ortho_params, land_boundaries=polygon)
     return mk
 
 def write_dflowfm_net(path, node_x, node_y, node_z, face_nodes, spherical=True, epsg=4326):
@@ -739,19 +716,16 @@ def write_dflowfm_net(path, node_x, node_y, node_z, face_nodes, spherical=True, 
         crs_name = "projected_coordinate_system"
     with netCDF4.Dataset(path, "w", format="NETCDF3_CLASSIC") as d:
         d.setncatts({"institution": "Private", "references": "vanlnNTNU@gmail.com",
-            "source": "Fjord-Platform", "Conventions": "CF-1.8 UGRID-1.0 Deltares-0.10"
-        })
+            "source": "Fjord-Platform", "Conventions": "CF-1.8 UGRID-1.0 Deltares-0.10"})
         for name, size in (("Two", 2), ("mesh2d_nEdges", len(edge_nodes)), ("mesh2d_nNodes", nnode),
             ("mesh2d_nFaces", nface), ("mesh2d_nMax_face_nodes", nmax)):
             d.createDimension(name, size)
         crs = d.createVariable(crs_name, "i4")
         crs_attrs = {"name": "WGS 84" if spherical else f"EPSG:{epsg}", "epsg": np.int32(epsg),
-            "EPSG_code": f"EPSG:{epsg}", "grid_mapping_name": "latitude_longitude" if spherical else "transverse_mercator"
-        }
+            "EPSG_code": f"EPSG:{epsg}", "grid_mapping_name": "latitude_longitude" if spherical else "transverse_mercator"}
         if spherical:
             crs_attrs.update({"longitude_of_prime_meridian": 0.0, "semi_major_axis": 6378137.0,
-                "semi_minor_axis": 6356752.314245, "inverse_flattening": 298.257223563
-            })
+                "semi_minor_axis": 6356752.314245, "inverse_flattening": 298.257223563})
         crs.setncatts(crs_attrs); crs.assignValue(epsg)
         m = d.createVariable("mesh2d", "i4")
         m.setncatts({
@@ -789,8 +763,7 @@ def save_dflowfm_net(grid_uds: xr.Dataset, path: str, node_z=None):
     start = grid_uds['mesh2d_face_nodes'].attrs.get('start_index', 1)
     if node_z is None: node_z = grid_uds['mesh2d_node_z'].values
     write_dflowfm_net(path, grid_uds['mesh2d_node_x'].values, 
-        grid_uds['mesh2d_node_y'].values, node_z, fn - start, spherical=True, epsg=4326
-    )
+        grid_uds['mesh2d_node_y'].values, node_z, fn - start, spherical=True, epsg=4326)
 
 # Grid quality check / repair of small flow links
 def to_metric_kernel(mk: MeshKernel, crs: str):
@@ -841,16 +814,14 @@ def ortho_stats(mk: MeshKernel) -> dict:
         return {"n": int(a.size), "max": r4(a.max()), "p95": r4(np.percentile(a, 95))}
     if not o.size: return {"n": 0}
     return {"n": int(o.size), "min": r4(o.min()), "mean": r4(o.mean()), "max": r4(o.max()),
-        "p95": r4(np.percentile(o, 95)), "interior": part(oi), "boundary": part(ob)
-    }
+        "p95": r4(np.percentile(o, 95)), "interior": part(oi), "boundary": part(ob)}
 
 def _triangle_angles(mesh):
     """(min angle, max angle) in degrees of every triangle."""
     fn = _face_matrix(mesh)
     tri = fn[(fn[:, :3] >= 0).all(axis=1) & ((fn.shape[1] == 3) | (fn[:, 3:] < 0).all(axis=1)), :3]
     if tri.size == 0: return np.array([]), np.array([])
-    P = np.stack([mesh.node_x[tri], mesh.node_y[tri]], axis=-1)
-    ang = []
+    P, ang = np.stack([mesh.node_x[tri], mesh.node_y[tri]], axis=-1), []
     for j in range(3):
         u, v = P[:, (j + 1) % 3] - P[:, j], P[:, (j + 2) % 3] - P[:, j]
         cos = (u * v).sum(-1) / (np.linalg.norm(u, axis=-1) * np.linalg.norm(v, axis=-1))
@@ -872,15 +843,13 @@ def grid_quality_report(mk: MeshKernel, crs: str) -> dict:
     amin, amax = _triangle_angles(mesh)
     orth = np.asarray(k.mesh2d_get_orthogonality().values); 
     orth, stats = orth[orth != -999], ortho_stats(k)
-    return {
-        "n_nodes": int(mesh.node_x.size), "n_edges": int(mesh.edge_x.size), "n_faces": int(mesh.face_x.size),
+    return {"n_nodes": int(mesh.node_x.size), "n_edges": int(mesh.edge_x.size), "n_faces": int(mesh.face_x.size),
         "small_links": int(cx.size), "small_link_points": points,           # [lat, lon] for Leaflet
         "obtuse_cells": int((amax > 90).sum()),
         "max_angle": round(float(amax.max()), 1) if amax.size else None,
         "min_angle": round(float(amin.min()), 1) if amin.size else None,
         "max_orthogonality": round(float(orth.max()), 4) if orth.size else None,
-        "mean_orthogonality": round(float(orth.mean()), 4) if orth.size else None, "orthogonality": stats
-    }
+        "mean_orthogonality": round(float(orth.mean()), 4) if orth.size else None, "orthogonality": stats}
 
 def grid_content(grid_uds: xr.Dataset) -> dict:
     """GeoJSON of cells and nodes for the map (same as grid_creator_sync returns)."""
@@ -932,8 +901,7 @@ def fix_net_file_small_flow_links(path: str, threshold: float = constants.SMALL_
     nx, ny = mesh.node_x, mesh.node_y
     if spherical: nx, ny = Transformer.from_crs(utm, "EPSG:4326", always_xy=True).transform(nx, ny)
     # Write to a temporary file first, then replace the old grid in one step (no half-written grid on errors)
-    root, ext = os.path.splitext(path)
-    tmp = f"{root}_tmp{ext}"
+    root, ext = os.path.splitext(path); tmp = f"{root}_tmp{ext}"
     try:
         write_dflowfm_net(tmp, nx, ny, z_new, _face_matrix(mesh), spherical=spherical, epsg=epsg)
         os.replace(tmp, path)
@@ -944,8 +912,7 @@ def fix_net_file_small_flow_links(path: str, threshold: float = constants.SMALL_
     return {"changed": True, "small_links": int(n_links), "removed_cells": int(n_before - mesh.face_x.size),
         "left": int(left), "deleted": deleted,
         "message": f"Removed {n_links} small flow link(s) ({n_before - mesh.face_x.size} of {n_before} cells merged). "
-        f"The grid file '{os.path.basename(path)}' was replaced."
-    }
+        f"The grid file '{os.path.basename(path)}' was replaced."}
 
 def remove_old_grid_files(folder: str, keep_file: str, old_file: str | None = None) -> list:
     """Delete the previous grid of a scenario and all backup copies. Only grid files are touched:
@@ -998,8 +965,7 @@ def inspect_net_file(path: str) -> dict:
         if 'mesh2d_node_x' in d.variables and 'mesh2d_edge_nodes' in d.variables:
             if 'UGRID' not in str(getattr(d, 'Conventions', '')).upper():
                 raise GridError("The grid file has no 'Conventions = UGRID-1.0' attribute, "
-                    "so D-Flow FM cannot read it. Save the grid again."
-                )
+                    "so D-Flow FM cannot read it. Save the grid again.")
             x, y = d['mesh2d_node_x'][:].astype(np.float64), d['mesh2d_node_y'][:].astype(np.float64)
             ev = d['mesh2d_edge_nodes']; en = ev[:].astype(np.int64) - int(getattr(ev, 'start_index', 1))
             spherical = 'degree' in str(getattr(d['mesh2d_node_x'], 'units', '')).lower()
@@ -1049,4 +1015,3 @@ def check_node_depth(path: str) -> dict:
         z = np.asarray(var[:], dtype=np.float64).ravel()
         fill = float(getattr(var, '_FillValue', constants.FILL_DBL))
     return check_depth_values(z, fill)
-

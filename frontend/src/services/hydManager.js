@@ -109,11 +109,15 @@ async function projectOptions(){
             )) { return; }
         }
         signalSender('showOverlay', `Deleting scenario '${name}'. Please wait...`);
-        const data = await jsonLoader('delete_project', {projectName: name});
-        window.location.reload(); // refresh page
-        obj.projectName.value = ''; const respond = await getProjectList();
-        await projectRender(obj.projectName, obj.projectList, respond);
-        signalSender('hideOverlay'); alert(data.message);
+        let data;
+        try { data = await jsonLoader('delete_project', {projectName: name}); }
+        catch (e) { data = { status: 'error', message: `Deleting scenario '${name}' failed: ${e.message}` }; }
+        finally { signalSender('hideOverlay'); }       // always remove the overlay of the main page
+        alert(data.message);
+        if (data.status === 'ok') {
+            obj.projectName.value = ''; const respond = await getProjectList();
+            await projectRender(obj.projectName, obj.projectList, respond);
+        }
     });
 }
 

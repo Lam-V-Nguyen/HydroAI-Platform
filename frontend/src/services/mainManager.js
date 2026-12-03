@@ -20,6 +20,7 @@ import { initThresholdEditor } from "./thresholdEditor.js";
 import { initAccountMenu } from "./accountMenu.js";
 import { initStorageBanner } from "./storageBanner.js";
 import { initShareDialog, projectLabel } from "./shareDialog.js";
+import { resolveAccess, applyAccessUI, isToolLocked, readOnlyMessage } from "./accessControl.js";
 import { Dashboard, toast, initSidebarResize } from "./dashboardManager.js";
 
 const app = document.getElementById('app');
@@ -30,12 +31,15 @@ const VIEW_TITLES = {
     subtitle: 'Catchment, lake and fjord modelling - Hydrodynamics, water quality and water surface runoff'
 };
 
+let meReady = Promise.resolve(null);        // signed-in user (/auth/me), set in bindShell()
 let userName = null, prevSource = null, currentTimeZone = null, selectedTimeZone = null;
 let dashboard = null, currentView = 'overview';
 
 // boot
 hydrateIcons(document); renderToolNav(); bindShell(); await login();
 initWorkspace(); updateComponent();
+// Read-only account / project: lock the tools that change or run it (after login: the project may have been reset)
+meReady.then(async me => { await resolveAccess(me); applyAccessUI({ removeWidget, hasWidget }); });
 dashboard = new Dashboard({ getProject: () => getLastProject() });
 setView(initialView(), { replace: true });
 dashboard.init({ onExpandMap: () => setView(currentView === 'map' ? 'overview' : 'map') });
@@ -209,11 +213,9 @@ function bindShell() {
             input.focus();
         }
     });
-    settings.addEventListener('click', (e) => e.stopPropagation());
-    bindTimezoneSearch();
-    initStorageBanner();
-    initAccountMenu({ toast, beforeOpen: () => settings.classList.remove('show') })
-        .then(me => initShareDialog({ toast, me, beforeOpen: () => settings.classList.remove('show') }));
+    settings.addEventListener('click', (e) => e.stopPropagation()); bindTimezoneSearch(); initStorageBanner();
+    meReady = initAccountMenu({ toast, beforeOpen: () => settings.classList.remove('show') });
+    meReady.then(me => initShareDialog({ toast, me, beforeOpen: () => settings.classList.remove('show') }));
     initThresholdEditor({
         toast, getProject: () => getLastProject(), beforeOpen: () => settings.classList.remove('show'),
         onSaved: () => dashboard?.refresh(true),          // recompute alerts / WQI with the new thresholds
@@ -275,7 +277,7 @@ function removeWidget(widgetId) {
     const node = document.querySelector(`[gs-id="${widgetId}"]`);
     if (grid && node) {
         grid.removeWidget(node, true);
-        setTimeout(() => { grid.update(); saveWidget(); updateWorkspaceState(); }, 100);
+        setTimeout(() => { grid.compact(); saveWidget(); updateWorkspaceState(); }, 100);
     }
 }
 
@@ -296,6 +298,7 @@ function openTool(id) {
     const tool = getTool(id);
     if (!tool) return;
     if (tool.type === 'pdf') { pdfOpener(tool.url); return; }
+    if (isToolLocked(id)) { toast(readOnlyMessage()); return; }
     setView('workspace');
     if (hasWidget(id)) {
         const el = document.querySelector(`[gs-id="${id}"]`);

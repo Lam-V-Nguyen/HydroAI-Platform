@@ -235,6 +235,8 @@ PROJECT_DES=C:/path/to/HydroAI-Platform
 | `MAX_UPLOAD_MB` | `200` | Request size limit |
 | `SHOW_ERROR_DETAILS` | `true` in dev | Production shows an error id only; details go to the log |
 | `SELF_REGISTRATION` | `true` | Show *Request access* on the sign-in page |
+| `DEFAULT_ROLE` | `viewer` | Role of new accounts (self-registration, invitations without a role): `viewer` (read only) or `user` |
+| `SUPPORT_CONTACT` | first `ADMIN_EMAILS` | Contact shown to viewers ("contact the developer to change your role") in the app and in e-mails |
 | `PUBLIC_PROJECTS` | `demo` | Sample projects under `PROJECT_ROOT`, read-only for everyone |
 
 ### Compute and quotas

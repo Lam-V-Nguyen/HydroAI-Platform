@@ -78,11 +78,11 @@ def install(app: FastAPI):
     app.add_middleware(SecurityMiddleware)
 
     @app.exception_handler(AppError)
-    async def _app_error(request: Request, exc: AppError):
+    async def _app_error(exc: AppError):
         return JSONResponse({"status": "error", "message": exc.message, "error_id": exc.error_id}, status_code=exc.code)
 
     @app.exception_handler(StarletteHTTPException)
-    async def _http_error(request: Request, exc: StarletteHTTPException):
+    async def _http_error(exc: StarletteHTTPException):
         # Same shape as other errors ({"status": "error", "message"}) + "detail" for older code
         return JSONResponse({"status": "error", "message": exc.detail, "detail": exc.detail},
             status_code=exc.status_code, headers=getattr(exc, "headers", None)

@@ -133,6 +133,11 @@
         </header>
 
         <div class="views">
+          <!-- read-only account / project (accessControl.js): viewers are told to contact the developer to change their role -->
+          <div class="storage-banner readonly" id="readonly-banner" role="status" hidden>
+            <span data-icon="lock"></span><span class="text"></span>
+            <button class="storage-close" type="button" title="Hide for this session" aria-label="Hide">✕</button>
+          </div>
           <!-- OVERVIEW / MAP VIEW -->
           <section class="view" id="view-overview">
             <div class="overview" id="dash-overview">
@@ -292,7 +297,7 @@
           <section class="view" id="view-workspace">
             <div class="workspace-head">
               <div><h2>Workspace</h2>
-                <p>Modelling tools open as widgets. Drag by the header, resize from the edges.</p>
+                <p>Modelling tools open as widgets. Drag by the header, resize from the edges, click on title to change title name</title>.</p>
               </div>
               <div style="display:flex; gap:8px">
                 <button class="btn small" id="ws-close-all"><span data-icon="x"></span>Close all</button>

@@ -101,7 +101,12 @@ async def check_sim_status_hyd(request: Request, user=Depends(functions.basic_au
     if not info: 
         return JSONResponse({"status": "not_started", "progress": 0, "message": 'No simulation running'})
     status = info.get("status")
-    if status in ("finished", "failed", "error"): sim_state.consume(processes, "sim", process_key, info)
+    if status in ("finished", "failed", "error", "stopped"):sim_state.consume(processes, "sim", process_key, info)
+    if status == "stopped":
+        return JSONResponse({"status": "stopped", "progress": info.get("progress", 0),
+            "message": info.get("message") or 'Simulation stopped by the user.'})
+    if info.get("stop_requested"):               # killing D-Flow FM, final status follows
+        return JSONResponse({"status": "running", "progress": info.get("progress", 0), "message": 'Stopping the simulation...'})
     if status == "finished":
         return JSONResponse({"status": "finished", "progress": 100,
             "message": info.get("message") or 'Simulation completed'})
@@ -168,9 +173,7 @@ async def start_sim_hyd(request: Request, user=Depends(functions.basic_auth)):
         # Modify output structure
         with open(mdu_path, 'r', encoding='utf-8', errors='ignore') as f:
             mdu_base = f.readlines()
-        max_length = min(
-            len(line.split('=', 1)[1].split('#', 1)[0]) for line in mdu_base if '=' in line
-        )
+        max_length = min(len(line.split('=', 1)[1].split('#', 1)[0]) for line in mdu_base if '=' in line)
         mdu_base = calibration_functions.modify_mdu_key(mdu_base, 'OutputDir', 'DFM_OUTPUT', max_length)
         value = calibration_functions.get_values_from_mdu(mdu_base, 'WaqOutputDir')
         if value is None or value == '': value = 'DFM_DELWAQ'
@@ -246,8 +249,7 @@ async def start_sim_hyd(request: Request, user=Depends(functions.basic_auth)):
                         # D-Flow FM normally stops by itself and may print more errors; watch_dia() kills it if not.
                         m = constants.STDOUT_ERROR_RE.search(line)
                         if m:
-                            add_error(" ".join((m.group(1) or m.group(2)).split()))
-                            continue
+                            add_error(" ".join((m.group(1) or m.group(2)).split())); continue
                         # Check for progress
                         match_pct = percent_re.search(line)
                         if match_pct:
@@ -275,6 +277,11 @@ async def start_sim_hyd(request: Request, user=Depends(functions.basic_auth)):
                     dia = read_dia(find_dia(path, started))
                     for e in dia["errors"]: add_error(e)
                     for w in dia["warnings"]: functions.append_log(log_path, f"[WARNING] {w}")
+                    if proc_info.get("stop_requested"):          # stopped by the user: no post-processing
+                        proc_info["message"] = f"Simulation stopped by the user at {proc_info.get('progress', 0):g}%."
+                        functions.append_log(log_path, f"[STOPPED] {proc_info['message']}")
+                        proc_info["status"] = "stopped"           # set LAST: the log is complete when the frontend sees it
+                        return
                     errors = proc_info["errors"]
                     no_progress = not proc_info.get("started_progress")
                     if errors or proc_info["status"] in ("failed", "error") or (returncode != 0 and no_progress):
@@ -305,6 +312,31 @@ async def start_sim_hyd(request: Request, user=Depends(functions.basic_auth)):
             stream_logs()                     # in the launch thread: the job ends when the solver has finished
         threading.Thread(target=launch, daemon=True).start()
     return JSONResponse({"status": "ok", "message": f"Simulation {project_name} started."})
+
+# Stop a running hydrodynamic simulation (requested by the user)
+@router.post("/stop_sim_hyd")
+async def stop_sim_hyd(request: Request, user=Depends(functions.basic_auth)):
+    body = await request.json()
+    project_name, _ = functions.project_definer(body.get('projectName'), user)
+    process_key = f"{project_name}:sim_hyd"
+    info = processes.get(process_key)
+    if not info or info.get("status") != "running":
+        remote = sim_state.lookup(processes, "sim", process_key)
+        if remote and remote.get("_remote") and remote.get("status") == "running":
+            return JSONResponse({"status": "error", "message": "The simulation runs in another server worker and cannot be stopped from here."})
+        if info and info.get("status") == "reorganizing":
+            return JSONResponse({"status": "error", "message": "The simulation has finished; outputs are being reorganized and cannot be stopped."})
+        return JSONResponse({"status": "error", "message": "No HYD simulation is running for this scenario."})
+    process = info.get("process")
+    if process is None:                     # still waiting for free CPU cores: cancel the queued run
+        processes.pop(process_key, None)
+        return JSONResponse({"status": "stopped", "message": "Queued simulation cancelled."})
+    info["stop_requested"] = True; info["message"] = "Stopping the simulation..."
+    res = await run_in_threadpool(functions.kill_process, process)   # stream_logs() then sets status 'stopped'
+    if res.get("status") == "error":
+        info["stop_requested"] = False
+        return JSONResponse({"status": "error", "message": f"Could not stop D-Flow FM: {res.get('message')}"})
+    return JSONResponse({"status": "stopping", "message": "Stop requested - D-Flow FM is being stopped."})
 
 # Repair the grid of a scenario after "small flow links discarded"
 @router.post("/fix_hyd_grid")
@@ -432,16 +464,12 @@ async def _run_waq_simulation(project_name, waq_name, log_file, user=''):
         t_stop = datetime.fromtimestamp(int(body['stopTime']/1000.0), tz=timezone.utc)
         hyd_folder = os.path.normpath(os.path.join(PROJECT_ROOT, project_name, "DFM_DELWAQ"))
         wq_folder = os.path.normpath(os.path.join(PROJECT_ROOT, project_name, "WAQ_run"))
-        path_keys = {
-            "hyd_path": "hydName", "sal_path": "salPath", "attr_path": "attrPath",
+        path_keys = {"hyd_path": "hydName", "sal_path": "salPath", "attr_path": "attrPath",
             "vol_path": "volPath", "ptr_path": "ptrPath", "area_path": "areaPath",
             "flow_path": "flowPath", "length_path": "lengthPath", "srf_path": "srfPath",
-            "vdf_path": "vdfPath", "tem_path": "temPath",
-        }
-        paths = {
-            name: os.path.normpath(os.path.join(hyd_folder, body[key]))
-            for name, key in path_keys.items()
-        }
+            "vdf_path": "vdfPath", "tem_path": "temPath",}
+        paths = {name: os.path.normpath(os.path.join(hyd_folder, body[key]))
+            for name, key in path_keys.items()}
         hyd_path, sal_path, attr_path = paths["hyd_path"], paths["sal_path"], paths["attr_path"]
         vol_path, ptr_path, area_path = paths["vol_path"], paths["ptr_path"], paths["area_path"]
         flow_path, length_path, srf_path = paths["flow_path"], paths["length_path"], paths["srf_path"]
@@ -459,8 +487,7 @@ async def _run_waq_simulation(project_name, waq_name, log_file, user=''):
             'exchange_y': body['exchangeY'], 'exchange_z': body['exchangeZ'], 'folder_name': file_name,
             'ptr_path': ptr_path, 'area_path': area_path, 'flow_path': flow_path, 'length_path': length_path,
             'n_layers': body['nLayers'], 'sources': body['sources'], 'loads_data': body['loadsData'],
-            'vdf_path': vdf_path, 'tem_path': tem_path, 'initial_list': body['useforsFrom'], 'initial_set': body['initial'].split('\n')
-        }
+            'vdf_path': vdf_path, 'tem_path': tem_path, 'initial_list': body['useforsFrom'], 'initial_set': body['initial'].split('\n')}
         includes_folder = os.path.normpath(os.path.join(output_folder, "includes_deltashell"))
         os.makedirs(includes_folder, exist_ok=True)
         table_folder = os.path.normpath(os.path.join(includes_folder, "load_data_tables"))
@@ -507,14 +534,12 @@ async def _run_waq_simulation(project_name, waq_name, log_file, user=''):
             if info is not None: info["message"] = msg
         on_wait("Waiting for free CPU cores...")
         lease = await cpu_slots.acquire_async(user, threads, "waq", f"{project_name}/{waq_name}",
-            cancelled=lambda: process_key not in processes, on_wait=on_wait
-        )   # waits without holding a thread
+            cancelled=lambda: process_key not in processes, on_wait=on_wait)   # waits without holding a thread
         if lease is None: log_file.write("Simulation removed while waiting for CPU cores.\n"); log_file.close(); return
         started = time.time()
         try:
             process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                encoding="utf-8", errors="replace", bufsize=1, cwd=output_folder, env=env, **cpu_slots.popen_kwargs()
-            )
+                encoding="utf-8", errors="replace", bufsize=1, cwd=output_folder, env=env, **cpu_slots.popen_kwargs())
         except Exception: lease.release(); raise
         cpu_slots.solver_priority(process.pid); lease.attach(process.pid)
         processes[process_key] = {"process": process, "progress": 0.0, "errors": [],
@@ -592,7 +617,6 @@ async def _run_waq_simulation(project_name, waq_name, log_file, user=''):
                             # # Using .nc format
                             # dst = os.path.normpath(os.path.join(output_WAQ_dir, new_name))
                             # shutil.copy2(src, dst)
-                            
                             # Using .zarr format
                             zarr_path = os.path.normpath(os.path.join(output_WAQ_dir, new_name.replace('.nc', '.zarr')))
                             if suffix != ".json":

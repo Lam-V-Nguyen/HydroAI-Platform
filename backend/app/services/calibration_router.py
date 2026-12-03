@@ -4,7 +4,7 @@ from fastapi import APIRouter, Request, Depends, Query
 from fastapi import UploadFile, File, Form
 from fastapi.responses import JSONResponse
 from config import PROJECT_ROOT
-from services import calibration_functions, functions, cpu_slots, sim_state, constants
+from services import calibration_functions, functions, cpu_slots, sim_state
 import pandas as pd, numpy as np
 
 router, processes = APIRouter(), {}
@@ -47,19 +47,16 @@ def _disk_status(project_name: str, key: str):
         if st["owner_alive"]:
             return {"status": "running", "progress": s.get("progress", 0.0), "attached": True,
                 "logFile": s.get("log_file"), "message": _progress_message(key, s) if s else
-                f"The {key} simulation started {st.get('started')} is running in another server process."
-            }
+                f"The {key} simulation started {st.get('started')} is running in another server process."}
         pids = ', '.join(map(str, st["solvers"]))
         return {"status": "orphaned", "progress": s.get("progress", 0.0), "solvers": st["solvers"], "message":
             f"The server process that started the {key} simulation ({st.get('started')}) is no longer running, "
             f"but {len(st['solvers'])} D-Flow FM process(es) are still active (PID {pids}). "
-            "Their output is no longer read, so they cannot be completed: stop them and resume."
-        }
+            "Their output is no longer read, so they cannot be completed: stop them and resume."}
     s = calibration_functions.read_run_status(cal_dir, key)
     if s and s.get("status") in ("finished", "stopped", "failed"):
         return {"status": s["status"], "progress": 100.0 if s["status"] == "finished" else s.get("progress", 0.0),
-            "message": s.get("message", "")
-        }
+            "message": s.get("message", "")}
     return None
 
 @router.post("/calibration_project")
@@ -128,8 +125,7 @@ def obs_calibration_upload(file: UploadFile = File(...), projectName: str = Form
         content = calibration_functions.clip_data(df, 'Time', simStart, simEnd)
         if len(content) == 0:
             return JSONResponse({'status': 'error', 
-                'message': f"No data in the uploaded CSV file falls within the simulation dates ({simStart} to {simEnd})."
-            })
+                'message': f"No data in the uploaded CSV file falls within the simulation dates ({simStart} to {simEnd})."})
         return JSONResponse({'status': 'ok', 'content': content})
     except Exception as e: functions.error("/obs_calibration_upload", e)
 
@@ -139,9 +135,7 @@ def initial_check_calibration(body: dict = Depends(functions.json_body), user=De
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         project_dir, time_zone = os.path.join(PROJECT_ROOT, project_name), body.get('timeZone')
         measured, removed, qc = calibration_functions.observations(body.get('obsData'), time_zone)
-        content = calibration_functions.initial_check(
-            project_dir, project_name, measured, body.get('station'), time_zone
-        )
+        content = calibration_functions.initial_check(project_dir, project_name, measured, body.get('station'), time_zone)
         if not removed.empty: content["warnings"].insert(0, qc)
         return JSONResponse({"status": "ok", "content": content})
     except Exception as e: functions.error("/initial_check_calibration", e)
@@ -169,13 +163,9 @@ async def check_sim_status_calibration(request: Request, user=Depends(functions.
     if status == "stopped":
         return JSONResponse({"status": "stopped", "progress": progress, "message": info.get("message", "Simulation stopped.")})
     if status == "finished":
-        return JSONResponse({"status": "finished", "progress": 100.0,
-            "message": info.get("message", "Simulation completed.")
-        })
+        return JSONResponse({"status": "finished", "progress": 100.0, "message": info.get("message", "Simulation completed.")})
     if status in ("failed", "error"):
-        return JSONResponse({"status": status, "progress": progress,
-            "message": info.get("message", "Simulation failed.")
-        })
+        return JSONResponse({"status": status, "progress": progress, "message": info.get("message", "Simulation failed.")})
     current, total = info.get("current", 0), info.get("total", 0)
     running_ids = info.get("running") or []
     if key == 'baseline': complete = f'Baseline simulation: {progress}% completed.'
@@ -226,9 +216,7 @@ def create_baseline_calibration(body: dict = Depends(functions.json_body), user=
                 f"The {running} simulation of '{project_name}' is still running. Please wait until it finishes."})
         with functions.path_lock(os.path.join(PROJECT_ROOT, project_name, "calibration")):
             case_dir = calibration_functions.create_baseline(os.path.join(PROJECT_ROOT, project_name))
-        return JSONResponse({
-            "status": "ok", "message": f"Baseline case created: .../{os.path.relpath(case_dir, PROJECT_ROOT)}"
-        })
+        return JSONResponse({"status": "ok", "message": f"Baseline case created: .../{os.path.relpath(case_dir, PROJECT_ROOT)}"})
     except Exception as e: functions.error("/create_baseline_calibration", e)
 
 @router.post("/start_sim_calibration", dependencies=[Depends(functions.require_sim_slot)])
@@ -281,8 +269,7 @@ async def start_sim_calibration(request: Request, user=Depends(functions.basic_a
                 return JSONResponse({"status": "error", "message": "All scenarios in this range are already completed."})
         # Optional: how many scenarios side by side and OpenMP threads per scenario (default: CPU budget = physical cores minus a reserve)
         parallel, threads = calibration_functions.default_parallel_config(
-            len(list_sorted), body.get("parallelRuns"), body.get("threadsPerRun")
-        )
+            len(list_sorted), body.get("parallelRuns"), body.get("threadsPerRun"))
         log_dir = os.path.join(calibration_dir, "logs"); os.makedirs(log_dir, exist_ok=True)
         log_path = os.path.join(log_dir, os.path.basename(body.get("logFile") or "log_calibration.txt"))
         lock = redis.lock(process_key, timeout=60, blocking_timeout=10)
@@ -301,11 +288,9 @@ async def start_sim_calibration(request: Request, user=Depends(functions.basic_a
             # Remove old log only once we are sure no other batch is writing to it
             if os.path.exists(log_path) and list_sorted[0] == all_ids[0]: os.remove(log_path)
             processes[process_key] = {"progress": 0.0, "status": "running", "running": [],
-                "message": "Preparing data for simulation...", "current": 0, "total": len(list_sorted),
-            }
+                "message": "Preparing data for simulation...", "current": 0, "total": len(list_sorted)}
             _start_thread(f"calibration:{process_key}", calibration_functions.run_calibration, processes, process_key,
-                scenario_dir, list_sorted, log_path, parallel, threads, lock_path, user, job=(user, "calibration", process_key)
-            )
+                scenario_dir, list_sorted, log_path, parallel, threads, lock_path, user, job=(user, "calibration", process_key))
         return JSONResponse({"status": "ok", "message":
             f"Simulation {project_name} started: {len(list_sorted)} scenarios, {parallel} at a time, {threads} threads each."})
     except Exception as e: functions.error("/start_sim_calibration", e)
@@ -362,12 +347,8 @@ async def start_calibration_iteration(request: Request, user=Depends(functions.b
         async with lock:
             info = sim_state.lookup(processes, "calibration", key_process)
             if info and info.get("status") == "running":
-                return JSONResponse({
-                    "status": info["status"], "progress": info["progress"], "message": info["message"], "his": info["history"]
-                })
-            processes[key_process] = {
-                "status": "running", "progress": 0.0, "history": '', "message": 'Preparing data for calibration ...'
-            }
+                return JSONResponse({"status": info["status"], "progress": info["progress"], "message": info["message"], "his": info["history"]})
+            processes[key_process] = {"status": "running", "progress": 0.0, "history": '', "message": 'Preparing data for calibration ...'}
             _start_thread(f"iteration:{key_process}", calibration_functions.run_iteration, directory, processes, key_process, iterations, params)
         return JSONResponse({"status": "started", "progress": 0.0, "message": "Iteration started.", "his": ''})
     except Exception as e: functions.error("/start_calibration_iteration", e)
@@ -384,8 +365,7 @@ def evaluate_baseline_calibration(body: dict = Depends(functions.json_body), use
         obs_df[time_col] = pd.to_datetime(obs_df[time_col], utc=True)
         calibration_dir = os.path.join(PROJECT_ROOT, project_name, "calibration")
         runs, content = {"baseline": calibration_functions.find_his(os.path.join(calibration_dir, "baseline", "scenarios", "0")),
-            "original": calibration_functions.hyd_his(project_name)
-        }, {}
+            "original": calibration_functions.hyd_his(project_name)}, {}
         for name, his in runs.items():
             if not his: continue
             sim = calibration_functions.read_and_interpolate_his(his, station, depths, time_col)
@@ -398,9 +378,7 @@ def evaluate_baseline_calibration(body: dict = Depends(functions.json_body), use
                 "rows": [{k: (None if isinstance(v, float) and not np.isfinite(v) else
                 (round(v, 3) if isinstance(v, float) else v)) for k, v in r.items()} for r in rows]}
         if "baseline" not in content:
-            return JSONResponse({
-                "status": "error", "message": "Baseline output not found – run the baseline first.", "content": content
-            })
+            return JSONResponse({"status": "error", "message": "Baseline output not found – run the baseline first.", "content": content})
         return JSONResponse({"status": "ok", "content": content, "qc": qc})
     except Exception as e: functions.error("/evaluate_baseline_calibration", e)
 
@@ -499,8 +477,7 @@ def summarize_calibration(body: dict = Depends(functions.json_body), user=Depend
         bias_txt = "\n   - ".join(f"{d} (m): {b:+.2f}" for d, b in bias.items() if np.isfinite(b))
         return JSONResponse({'status': 'ok', 'message': f'Calibration summary completed ({len(summary_df)} scenarios). '
             f'\nMean bias (sim - obs, °C):\n\n   - {bias_txt}\n\n{qc}',
-            'qc': {'message': qc, 'file': 'obs_qc_removed.csv', 'removed': qc_rows}}
-        )
+            'qc': {'message': qc, 'file': 'obs_qc_removed.csv', 'removed': qc_rows}})
     except Exception as e: functions.error("/summarize_calibration", e)
 
 @router.post("/correlation_calibration")
@@ -529,13 +506,11 @@ def check_optimization_status_calibration(body: dict = Depends(functions.json_bo
         sim_state.consume(processes, "calibration", process_key, info)
         return JSONResponse({"status": "finished", "progress": 100.0,
             "best_params": info.get("best_params"),
-            "message": info.get("message", "Optimization completed.")
-        })
+            "message": info.get("message", "Optimization completed.")})
     if status in ("failed", "error"):
         sim_state.consume(processes, "calibration", process_key, info)
         return JSONResponse({"status": status, "progress": progress,
-            "best_params": info.get("best_params"), "message": info.get("message", "Simulation failed.")
-        })
+            "best_params": info.get("best_params"), "message": info.get("message", "Simulation failed.")})
     complete = f'Optimization ({current}/{total}): {progress}% completed.'
     return JSONResponse({"status": status, "progress": progress, "message": complete})
 
@@ -597,8 +572,7 @@ async def start_optimization_optuna(request: Request, user=Depends(functions.bas
                 complete = f'Optimization ({info["current"]}/{info["total"]}): {info["progress"]}% completed.'
                 return JSONResponse({"status": "running", "progress": info["progress"], "message": complete})
             processes[process_key] = {"progress": 0.0, "status": "running", "current": 0, "total": iterations,
-                "message": "Preparing data for optimization...", "best_params": '',
-            }
+                "message": "Preparing data for optimization...", "best_params": ''}
         # Remove old log
         log_dir = os.path.join(calibration_dir, "logs")
         os.makedirs(log_dir, exist_ok=True)
@@ -607,8 +581,7 @@ async def start_optimization_optuna(request: Request, user=Depends(functions.bas
         importance_path = os.path.join(calibration_dir, 'optuna_importance.csv')
         if os.path.exists(log_path): os.remove(log_path)
         _start_thread(f"optuna:{process_key}", calibration_functions.run_optuna, processes, process_key, direction,
-            iterations, params_path, optuna_path, importance_path, scaler_path, model_path, log_path
-        )
+            iterations, params_path, optuna_path, importance_path, scaler_path, model_path, log_path)
         return JSONResponse({"status": "ok", "message": f"Optimization {project_name} started"})
     except Exception as e: functions.error("/start_optimization_optuna", e)
 
@@ -628,10 +601,8 @@ def plot_optuna(body: dict = Depends(functions.json_body), user=Depends(function
         with open(importance_path, 'r') as f:
             importance = json.load(f)
         importance = [[key, value] for key, value in importance.items()]
-        return JSONResponse({
-            "status": "ok", "content": optuna_df.to_dict(orient='records'), 
-            "importance": importance, "target": columns[-1]
-        })
+        return JSONResponse({"status": "ok", "content": optuna_df.to_dict(orient='records'), 
+            "importance": importance, "target": columns[-1]})
     except Exception as e: functions.error("/plot_optuna", e)
 
 def _save_scenario(project_old: str, project_new: str, body: dict):
@@ -735,8 +706,7 @@ def _comparison(body: dict, project_name: str, initial_project, initial_name: st
         'sim': calibrated["sim"], 'depth': depths_selected, 'obs': obs_df.replace({np.nan: None}).to_dict(orient="records"),
         'metrics': calibrated["metrics"], 'station': station, "rmse": calibrated["rmse"], "merge": calibrated["merge"],
         "min_max": min_max, "project": body.get('projectName'), "initial": initial, "note": note,
-        "removed": removed.replace({np.nan: None}).to_dict(orient="records"), "qc": qc
-    }
+        "removed": removed.replace({np.nan: None}).to_dict(orient="records"), "qc": qc}
     return JSONResponse({"status": "ok", "content": content})
 
 @router.post("/comparison_plot")
@@ -753,8 +723,7 @@ async def comparison_plot(request: Request, user=Depends(functions.basic_auth)):
         lock = redis.lock(process_key, timeout=1000, blocking_timeout=10)
         async with lock:
             return await run_in_threadpool(_comparison, body, project_name, initial_project, 
-                initial_name, time_col, time_zone, station, obs_data
-            )
+                initial_name, time_col, time_zone, station, obs_data)
     except Exception as e: functions.error("/comparison_plot", e)
 
 @router.post("/finish_calibration")
@@ -766,10 +735,8 @@ async def finish_calibration(request: Request, user=Depends(functions.basic_auth
         project_old, _ = functions.project_definer(old_project, user)
         project_new, _ = functions.project_definer(new_project, user, must_exist=False)
         checked = body.get('delete', False)
-        old_dir = os.path.join(PROJECT_ROOT, project_old)
-        new_dir = os.path.join(PROJECT_ROOT, project_new)
-        redis = request.app.state.redis
-        lock = redis.lock(f"{project_old}:copy_project", timeout=30)
+        old_dir, new_dir = os.path.join(PROJECT_ROOT, project_old), os.path.join(PROJECT_ROOT, project_new)
+        redis, lock = request.app.state.redis, redis.lock(f"{project_old}:copy_project", timeout=30)
         async with lock:
             # Optional: auto-extend lock if deletion may take long
             extend_task = asyncio.create_task(functions.auto_extend(lock))
@@ -782,8 +749,7 @@ async def finish_calibration(request: Request, user=Depends(functions.basic_auth
                     if os.path.exists(temp_dir): functions.safe_remove(temp_dir)
                     shutil.copytree(os.path.join(old_dir, item), temp_dir)
                 log_file = os.path.join(old_dir, 'logs', 'log_hyd.txt')
-                if os.path.exists(log_file):
-                    shutil.copy2(log_file, os.path.join(new_dir, 'logs', 'log_hyd.txt'))
+                if os.path.exists(log_file): shutil.copy2(log_file, os.path.join(new_dir, 'logs', 'log_hyd.txt'))
             await run_in_threadpool(_copy)
         if checked == True: await run_in_threadpool(functions.safe_remove, old_dir)
         calibration_path = os.path.join(PROJECT_ROOT, project_new, "input", 'calibration.json')

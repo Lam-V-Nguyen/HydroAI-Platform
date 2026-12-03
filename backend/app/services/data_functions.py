@@ -36,14 +36,11 @@ class Regnbyge():
         auth_bytes = auth_string.encode('utf-8')
         auth_base64 = base64.b64encode(auth_bytes).decode('utf-8')
         # Define the headers
-        headers = {
-            'Authorization': f'Basic {auth_base64}', 'Accept': 'application/json',
-            'Content-Type': 'application/x-www-form-urlencoded'
-        }
+        headers = {'Authorization': f'Basic {auth_base64}', 'Accept': 'application/json',
+            'Content-Type': 'application/x-www-form-urlencoded'}
         # Define the body parameters (in x-www-form-urlencoded format)
         body = {'username': self.username, 'password': self.password,
-            'scope': 'openid regnbyge', 'grant_type': 'password'
-        }
+            'scope': 'openid regnbyge', 'grant_type': 'password'}
         response = requests.request("POST", self.token_url, headers=headers, data=body, timeout=30)
         if response.status_code == 200: return response.json().get('access_token')
         else: return None
@@ -78,8 +75,7 @@ class Regnbyge():
     RETRIES = 2                  # extra attempts per window on timeout / connection error / 429 / 5xx
     MAX_FAILED_IN_ROW = 2        # stop after this many windows in a row fail (server down) instead of trying every window
     COLUMNS = {'flow': {'l': 'level (m)', 'v': 'velocity (m/s)', 'q': 'discharge (m³/s)'},
-        'level': {'l': 'level (m)'}, 'rain': {'r': 'rainfall (m)'}
-    }
+        'level': {'l': 'level (m)'}, 'rain': {'r': 'rainfall (m)'}}
 
     def _post_values(self, url, payload):
         """POST one time window. Returns the JSON list; raises RegnbygeError with the real reason."""
@@ -159,10 +155,9 @@ def regnbyge_result(df, failed, label, start, end):
         span = ", ".join(f"{a:%Y-%m-%d} → {b:%Y-%m-%d}" for a, b, _ in failed[:3]) + (" ..." if len(failed) > 3 else "")
         if df.empty:
             return None, (f"Could not download data for {label} {period}. {reason}. "
-                "Try a shorter period or a coarser interval (e.g. Hour), or try again later."
-            )
+                "Try a shorter period or a coarser interval (e.g. Hour), or try again later.")
         return (f"Part of the data could not be downloaded ({span}): {reason}. "
-                "The result is incomplete - try again or use a shorter period."), None
+            "The result is incomplete - try again or use a shorter period."), None
     if df.empty: return None, f"No data available for {label} {period}."
     return None, None
 
@@ -280,8 +275,7 @@ def era5_downloader(key:str, api_key:str, dir:str, processes:dict, key_process:s
         if missing_cols: raise era5_function.ERA5Error(f"Variables missing in the result: {missing_cols}")
         df = df[out_cols].round(4)
         df.index = functions.utc_to_local(df.index.tz_localize("UTC"), time_zone)
-        df.index.name = "Time"
-        era5_function.check_cancel(processes, key_process)
+        df.index.name = "Time"; era5_function.check_cancel(processes, key_process)
         out = df.reset_index()
         if "rh" in out.columns:
             out = out[["Time", "rh"] + [c for c in out.columns if c not in ("Time", "rh")]]
@@ -331,10 +325,8 @@ def toa_incident_solar_radiation(times_utc, lat, lon):
     return np.round(np.maximum(Ra, 0) * 1e6 / 3600.0, 4)
 
 def cloud_cover_to_percent(series):
-    """
-    Convert total cloud cover from MET code (0-8) to percentage.
-    0  -> 0%, 8  -> 100%, -3 -> NaN, 9  -> NaN
-    """
+    """Convert total cloud cover from MET code (0-8) to percentage.
+    0  -> 0%, 8  -> 100%, -3 -> NaN, 9  -> NaN"""
     values = pd.to_numeric(series, errors="coerce")
     # Invalid/special codes
     values = values.replace([-3, 9], np.nan)
@@ -370,17 +362,14 @@ def met_downloader(key:str, api_key:str, url:str, dir:str, processes:dict, key_p
             logger.info(f"Downloading data for station: {station_id}")
             for element, column in met_vars:
                 logger.info(f"Station: {station_id}, Element: {element}")
-                params = {
-                    "sources": station_id, "elements": element, "referencetime": f"{start_date}/{end_date}"
-                }
+                params = {"sources": station_id, "elements": element, "referencetime": f"{start_date}/{end_date}"}
                 try:
                     response = requests.get(url, params=params, auth=(api_key, ''), timeout=60)
                     if response.status_code != 200:
                         logger.info(f"Request failed for {station_id} | {element}: {response.status_code}")
                         continue
                     response.raise_for_status()
-                    data = response.json()
-                    records = data.get('data', [])
+                    data = response.json(); records = data.get('data', [])
                     if not records: 
                         logger.info(f"  {element}: empty -> NaN"); continue
                     stations = pd.DataFrame(records)
@@ -405,9 +394,7 @@ def met_downloader(key:str, api_key:str, url:str, dir:str, processes:dict, key_p
             processes[key_process] = {"status": "failed", "message": "No data downloaded."}
             return
         df = df[['Time', 'stationId', 'elementId', 'value']]
-        df = df.pivot_table(
-            index=["Time", "stationId"], columns="elementId", values="value", aggfunc="first"
-        ).reset_index()
+        df = df.pivot_table(index=["Time", "stationId"], columns="elementId", values="value", aggfunc="first").reset_index()
         df.columns.name = None
         df["Time"] = pd.to_datetime(df["Time"], utc=True)
         df = df[(df["Time"] >= start_time) & (df["Time"] < end_time)].copy()
@@ -424,10 +411,8 @@ def met_downloader(key:str, api_key:str, url:str, dir:str, processes:dict, key_p
             df["Total Cloud Cover (%)"] = cloud_cover_to_percent(df["Total Cloud Cover (%)"])
         df['Time'] = functions.utc_to_local(df['Time'], time_zone)
         csv_path = os.path.normpath(os.path.join(dir, f'{key}.csv'))
-        df.to_csv(csv_path, index=False)
-        logger.info(f"Saved CSV to: {csv_path}")
-        logger.info(f"Saved weather file successfully.")
-        logger.handlers[0].flush()
+        df.to_csv(csv_path, index=False); logger.info(f"Saved CSV to: {csv_path}")
+        logger.info(f"Saved weather file successfully."); logger.handlers[0].flush()
         processes[key_process] = {"status": "finished", "message": "Weather download completed successfully.\n\n"}
     except Exception as e: 
         logger.exception("Weather download failed.")
@@ -436,8 +421,7 @@ def met_downloader(key:str, api_key:str, url:str, dir:str, processes:dict, key_p
     finally:
         sys.stdout, sys.stderr = old_stdout, old_stderr
         for h in logger.handlers[:]:
-            h.close()
-            logger.removeHandler(h)
+            h.close(); logger.removeHandler(h)
 
 def _nve_series_info(base_url, headers, station_id, logger):
     r = _nve_get(f"{base_url}/Series", headers, {"StationId": station_id}, logger)
@@ -489,7 +473,7 @@ def _air_to_water_temperature(air: pd.Series) -> pd.Series:
     """Simple estimate of stream temperature from air temperature (hourly, UTC index):
     centred 5-day running mean of the air temperature, never below 0 °C (liquid water)."""
     air = air.astype(float).sort_index()
-    return air.rolling(f"{constants.WATER_TEMP_WINDOW_DAYS}D", center=True, min_periods=1).mean().clip(lower=0.0)
+    return air.rolling(f"{constants.WATER_TEMP_WINDOW_DAYS}D", center=True, min_periods=1).mean().clip(lower=constants.WATER_TEMP_MIN)
 
 def _fill_water_temperature(df, base_url, headers, logger):
     """Adds/completes WATER_TEMP_COL for each station: NVE water temperature (1003) where measured,
@@ -596,8 +580,7 @@ def nve_downloader(key:str, api_key:str, url:str, dir:str, processes:dict, key_p
                                 "Time": pd.to_datetime(o["time"], utc=True), "stationId": sid,
                                 column: pd.to_numeric(o["value"], errors="coerce")}))
                             got += len(o)
-                    c0 = c1
-                    era5_function.set_status(processes, key_process, "running", f"NVE: {sid} – {column}")
+                    c0 = c1; era5_function.set_status(processes, key_process, "running", f"NVE: {sid} - {column}")
                 logger.info(f"  {column}: {got} value" if got else f"  {column}: empty in this period")
                 n_series += bool(got)
             logger.info("*" * 40)
@@ -628,8 +611,7 @@ def nve_downloader(key:str, api_key:str, url:str, dir:str, processes:dict, key_p
         logger.info("Download cancelled by user.")
         era5_function.set_status(processes, key_process, "failed", "Download cancelled by user.", cancelled=True)
     except Exception as e:
-        logger.exception("Data download failed.")
-        era5_function.set_status(processes, key_process, "failed", str(e))
+        logger.exception("Data download failed."); era5_function.set_status(processes, key_process, "failed", str(e))
     finally:
         sys.stdout, sys.stderr = old_stdout, old_stderr
         for h in logger.handlers[:]:
@@ -649,12 +631,10 @@ def dem_downloader(directory:str, key:str, resolution:int, boundary:gpd.GeoDataF
         [xmin, ymin, xmax, ymax] = boundary.total_bounds
         width = max(1, math.ceil((xmax - xmin) / resolution))
         height = max(1, math.ceil((ymax - ymin) / resolution))
-        params = {
-            "SERVICE": "WCS", "VERSION": "1.0.0", "REQUEST": "GetCoverage",
+        params = {"SERVICE": "WCS", "VERSION": "1.0.0", "REQUEST": "GetCoverage",
             "COVERAGE": "nhm_dtm_topo_25833", "FORMAT": "GeoTIFF",
             "BBOX": f"{xmin},{ymin},{xmax},{ymax}",
-            "WIDTH": str(width), "HEIGHT": str(height), "CRS": "EPSG:25833"
-        }
+            "WIDTH": str(width), "HEIGHT": str(height), "CRS": "EPSG:25833"}
         response = requests.get(url, params=params, timeout=180)
         if response.ok and response.content[:4] in (b"II*\x00", b"MM\x00*"):
             with open(temp_path, "wb") as f: f.write(response.content)
@@ -668,19 +648,15 @@ def dem_downloader(directory:str, key:str, resolution:int, boundary:gpd.GeoDataF
                         src.crs, dst_crs, src.width, src.height, *src.bounds, resolution=resolution
                     )
                     profile = src.profile.copy()
-                    profile.update({
-                        'crs': dst_crs, 'transform': transform, 'width': width,
-                        'height': height, 'compress': 'deflate',
-                    })
+                    profile.update({'crs': dst_crs, 'transform': transform, 'width': width,
+                        'height': height, 'compress': 'deflate'})
                     with rasterio.open(output_temp_path, 'w', **profile) as dst:
                         for band_idx in range(1, src.count + 1):
-                            reproject(
-                                source=rasterio.band(src, band_idx),
+                            reproject(source=rasterio.band(src, band_idx),
                                 destination=rasterio.band(dst, band_idx),
                                 src_transform=src.transform, src_crs=src.crs,
                                 dst_transform=transform, dst_crs=dst_crs,
-                                dst_nodata=src.nodata, resampling=Resampling.bilinear
-                            )
+                                dst_nodata=src.nodata, resampling=Resampling.bilinear)
                     output_path = output_temp_path
             os.replace(output_path, path)
             for temp_file in (temp_path, output_temp_path):
@@ -688,10 +664,7 @@ def dem_downloader(directory:str, key:str, resolution:int, boundary:gpd.GeoDataF
             return {'status': 'ok', 'message': 'Download DEM and reprojection completed successfully.'}
         else: return {'status': 'error', 'message': 'Download DEM failed. Try again with lower resolution.'}
     except Exception as e:
-        for temp_file in (
-            os.path.join(directory, f"{key}.tif.source.tif"),
-            os.path.join(directory, f"{key}.tif.tmp.tif")
-        ):
+        for temp_file in (os.path.join(directory, f"{key}.tif.source.tif"), os.path.join(directory, f"{key}.tif.tmp.tif")):
             if os.path.exists(temp_file):
                 try: functions.safe_remove(temp_file)
                 except OSError: pass
@@ -708,20 +681,15 @@ def _prepare_terrain(project_name:str, dem_path:str):
         if dem.count() == 0:
             return {"status": "error", "message": "DEM contains no valid elevation values"}
         min, max = round(float(dem.min()), 2), round(float(dem.max()), 2)
-        transform, width, height = calculate_default_transform(
-            src.crs, dst_crs, src.width, src.height, *src.bounds
-        )
+        transform, width, height = calculate_default_transform(src.crs, dst_crs, src.width, src.height, *src.bounds)
         profile = src.profile.copy()
         profile.update({"driver": "GTiff", "crs": dst_crs, "transform": transform,
             "width": width, "height": height, "compress": "LZW",
-            "tiled": True, "blockxsize": 256, "blockysize": 256
-        })
+            "tiled": True, "blockxsize": 256, "blockysize": 256})
         with rasterio.open(temp_path, "w", **profile) as dst:
-            reproject(
-                source=rasterio.band(src, 1), destination=rasterio.band(dst, 1),
+            reproject(source=rasterio.band(src, 1), destination=rasterio.band(dst, 1),
                 src_transform=src.transform, src_crs=src.crs,
-                dst_transform=transform, dst_crs=dst_crs, resampling=Resampling.bilinear
-            )
+                dst_transform=transform, dst_crs=dst_crs, resampling=Resampling.bilinear)
     try: rio_copy(temp_path, cog_path, driver="COG", compress="LZW", blocksize=256)
     finally:
         if os.path.exists(temp_path): functions.safe_remove(temp_path)
@@ -763,11 +731,9 @@ def _stream_detector(project_name:str, folder:str, dem_name:str, threshold:int):
         strord_array = flw.stream_order(type='strahler')
         strord_array = np.where((strord_array>=threshold), strord_array, 0).astype(np.int16)
         NODATA_FLWDR, NODATA_BASIN, strord_name = 255, 0, f"{dem_name}_strord.tif"
-        files = {
-            f"{dem_name}_filled.tif": [filled_array, nodata, np.float32],
+        files = {f"{dem_name}_filled.tif": [filled_array, nodata, np.float32],
             strord_name: [strord_array, NODATA_BASIN, np.int16],
-            f"{dem_name}_flowdir.tif": [flwdir_array, NODATA_FLWDR, np.uint8],
-        }
+            f"{dem_name}_flowdir.tif": [flwdir_array, NODATA_FLWDR, np.uint8]}
         profile_writer = profile.copy()
         for file, array in files.items():
             profile_writer.update({'dtype': array[2]})
@@ -792,13 +758,10 @@ def catchment_detector(directory:str, dem_name:str, lat:float, lon:float):
     with rasterio.open(flw_path, "r") as src:
         flwdir, transform, crs = src.read(1), src.transform, src.crs
     flw = pyflwdir.from_array(flwdir, ftype="d8", transform=transform, latlon=crs.is_geographic, cache=True)
-    point = gpd.GeoDataFrame([{'geometry': Point(lon, lat)}], crs='EPSG:4326')
-    point = point.to_crs(crs)
+    point = gpd.GeoDataFrame([{'geometry': Point(lon, lat)}], crs='EPSG:4326').to_crs(crs)
     x, y = point.geometry.x[0], point.geometry.y[0]
     basin_raster = flw.basins(xy=(x, y))
-    raster_shapes = shapes(
-        basin_raster.astype("int32"), mask=basin_raster > 0, transform=transform
-    )
+    raster_shapes = shapes(basin_raster.astype("int32"), mask=basin_raster > 0, transform=transform)
     geoms = [shape(geom) for geom, value in raster_shapes if value > 0]
     catchment = gpd.GeoDataFrame(geometry=geoms, crs=crs)
     if catchment.empty: return {'status': 'error', 'message': 'No catchment found.'}
@@ -814,20 +777,15 @@ def raster_vector(raster_path:str, lookup_table:pd.DataFrame, catchment:gpd.GeoD
         transform = land.rio.transform()
         crs, nodata = land.rio.crs, land.rio.nodata
     # Validate raster data
-    if data.ndim != 2:
-        raise ValueError(f"Expected a 2D raster, got shape {data.shape}")
-    if not np.issubdtype(data.dtype, np.number):
-        raise TypeError(f"Invalid raster dtype: {data.dtype}")
+    if data.ndim != 2: raise ValueError(f"Expected a 2D raster, got shape {data.shape}")
+    if not np.issubdtype(data.dtype, np.number): raise TypeError(f"Invalid raster dtype: {data.dtype}")
     # Create valid data mask
     mask = np.isfinite(data)
-    if nodata is not None and not np.isnan(nodata):
-        mask &= data != nodata
+    if nodata is not None and not np.isnan(nodata): mask &= data != nodata
     if not mask.any(): return gpd.GeoDataFrame()
     # Convert raster to polygons
-    results = (
-        {'geometry': geom, 'properties': {'value': value}}
-        for geom, value in shapes(data, mask=mask, transform=transform)
-    )
+    results = ({'geometry': geom, 'properties': {'value': value}}
+        for geom, value in shapes(data, mask=mask, transform=transform))
     gdf = gpd.GeoDataFrame.from_features(list(results))
     if len(gdf) == 0: return gpd.GeoDataFrame()
     gdf = gdf.set_crs(crs) # Set CRS
@@ -871,23 +829,16 @@ def write_forcing(directory:str, start:str, end:str, time_zone:str, interval:str
         df = df.loc[df["Time"].notna()].copy()
         if df.empty:
             return {"status": "error", "message": "No valid timestamps remain after datetime conversion."}
-        df = df.set_index("Time")
-        df.index.name = "Time"
-        df = df.sort_index()
-        required_columns = [
-            "Precipitation (mm)", "Temperature (°C)", "Shortwave Radiation (W/m²)",
-            "Longwave Radiation (W/m²)", "Wind Speed (m/s)", "Pressure (hPa)",
-        ]
+        df = df.set_index("Time"); df.index.name = "Time"; df = df.sort_index()
+        required_columns = ["Precipitation (mm)", "Temperature (°C)", "Shortwave Radiation (W/m²)",
+            "Longwave Radiation (W/m²)", "Wind Speed (m/s)", "Pressure (hPa)"]
         missing_columns = [col for col in required_columns if col not in df.columns]
-        if missing_columns:
-            return {"status": "error", "message": f"Missing weather columns: {', '.join(missing_columns)}"}
+        if missing_columns: return {"status": "error", "message": f"Missing weather columns: {', '.join(missing_columns)}"}
         # Resampling
         precip_col = "Precipitation (mm)"    
         for col in df.columns: df[col] = pd.to_numeric(df[col], errors="coerce")
-        if df.index.has_duplicates:
-            df = df.groupby(level=0).mean(numeric_only=True).sort_index()
-        if precip_col in df.columns:
-            precip = df[precip_col].resample(interval).sum(min_count=1)
+        if df.index.has_duplicates: df = df.groupby(level=0).mean(numeric_only=True).sort_index()
+        if precip_col in df.columns: precip = df[precip_col].resample(interval).sum(min_count=1)
         resampled = df.resample(interval).asfreq()
         resampled = resampled.loc[resampled.index.notna()].copy()
         resampled = resampled.sort_index()
@@ -895,9 +846,7 @@ def write_forcing(directory:str, start:str, end:str, time_zone:str, interval:str
         numeric_cols = resampled.select_dtypes(include="number").columns
         other_cols = resampled.columns.difference(numeric_cols)
         if len(numeric_cols):
-            resampled[numeric_cols] = resampled[numeric_cols].interpolate(
-                method="time", limit_area="inside"
-            )
+            resampled[numeric_cols] = resampled[numeric_cols].interpolate(method="time", limit_area="inside")
         if len(other_cols): resampled[other_cols] = resampled[other_cols].ffill()
         # Restore precipitation using its separately aggregated values.
         precip = None
@@ -915,11 +864,9 @@ def write_forcing(directory:str, start:str, end:str, time_zone:str, interval:str
         ny, nx = dem_array.shape[0], dem_array.shape[1]
         chunksizes = (1, min(256, ny), min(256, nx))
         mask_da = da.from_array(mask_nan, chunks=cast(Any, chunksizes[1:]))
-        forcing = {
-            'precip': ['Precipitation (mm)', 'mm'], 'temp': ['Temperature (°C)', 'degC'],
+        forcing = {'precip': ['Precipitation (mm)', 'mm'], 'temp': ['Temperature (°C)', 'degC'],
             'kin': ['Shortwave Radiation (W/m²)', 'W/m^2'], 'kout': ['Longwave Radiation (W/m²)', 'W/m^2'],
-            'wind': ['Wind Speed (m/s)', 'm/s'], 'press_msl': ['Pressure (hPa)', 'hPa']
-        }
+            'wind': ['Wind Speed (m/s)', 'm/s'], 'press_msl': ['Pressure (hPa)', 'hPa']}
         for var, (col, unit) in forcing.items():
             values = df[col].to_numpy().astype(np.float32)
             values_da = da.from_array(values, chunks=cast(Any, (24,)))
@@ -937,11 +884,9 @@ def write_forcing(directory:str, start:str, end:str, time_zone:str, interval:str
         crs_attrs = ds_final["spatial_ref"].attrs
         ds_final.attrs["crs"] = crs.to_string()
         ds_final.attrs["spatial_ref"] = crs_attrs.get("spatial_ref", crs.to_wkt())
-        ds_final["time"].encoding = {
-            "units": "hours since 1900-01-01 00:00:00",
+        ds_final["time"].encoding = {"units": "hours since 1900-01-01 00:00:00",
             "calendar": "proleptic_gregorian", "dtype": "int64",
-            "zlib": True, "complevel": 4, "shuffle": True,
-        }
+            "zlib": True, "complevel": 4, "shuffle": True}
         encoding = {
             var: {"zlib": True, "complevel": 4, "shuffle": True, 
                 "chunksizes": chunksizes, "_FillValue": -9999.0, "dtype": "float32"
@@ -976,18 +921,13 @@ def point_table(df, hours, lat, lon, columns, h_src, h_site, logger):
         es = weather_functions._magnus_es
         rh = (es(corr["d2m"] - 273.15) / es(t_k - 273.15)).clip(0, 1)
     out = pd.DataFrame(index=hours)
-    makers = {
-        "t2m": lambda: t_k - 273.15,
-        "tp": lambda: df["precip_mm"].clip(lower=0),
-        "wind_speed": lambda: df["ws"],
-        "wind_direction": lambda: df["wd"] % 360.0,
+    makers = {"t2m": lambda: t_k - 273.15, "tp": lambda: df["precip_mm"].clip(lower=0),
+        "wind_speed": lambda: df["ws"], "wind_direction": lambda: df["wd"] % 360.0,
         "ssrd": lambda: df["sw_wm2"].clip(lower=0),
         "tisr": lambda: pd.Series(weather_functions.toa_hourly(
             hours, np.array([[lat]]), np.array([[lon]]))[:, 0, 0] / 3600.0, index=hours),
         "msl": lambda: df["msl_pa"] / 100.0,
-        "tcc": lambda: (df["cloud"] * 100.0).clip(0, 100),
-        "rh": lambda: rh * 100.0,
-    }
+        "tcc": lambda: (df["cloud"] * 100.0).clip(0, 100), "rh": lambda: rh * 100.0}
     for c in columns: out[c] = makers[c]()
     return out.round(4)
 
@@ -1041,14 +981,11 @@ def other_weather_downloader(source:str, key:str, directory:str, processes:dict,
         era5_function.check_cancel(processes, key_process)
         era5_function.set_status(processes, key_process, "running", "Processing data...")
         if df.isna().all().all(): raise era5_function.ERA5Error("No data in the requested time range.")
-        if h_site is not None and h_src is None:
-            logger.warning("Source terrain height unknown -> no elevation correction.")
+        if h_site is not None and h_src is None: logger.warning("Source terrain height unknown -> no elevation correction.")
         out = point_table(df, hours, lat, lon, columns, h_src, h_site, logger)
         out.index = functions.utc_to_local(out.index.tz_localize("UTC"), time_zone)
-        out.index.name = "Time"
-        era5_function.check_cancel(processes, key_process)
-        out.reset_index().to_csv(tmp_csv, index=False)
-        os.replace(tmp_csv, csv_path); success = True
+        out.index.name = "Time"; era5_function.check_cancel(processes, key_process)
+        out.reset_index().to_csv(tmp_csv, index=False); os.replace(tmp_csv, csv_path); success = True
         logger.info(f"Final table: {out.shape[0]} rows x {out.shape[1]} columns")
         logger.info(f"Saved CSV to: {csv_path}"); logger.info("=" * 70)
         logger.info("Weather download completed successfully.")

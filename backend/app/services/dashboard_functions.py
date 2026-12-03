@@ -212,15 +212,13 @@ def project_inventory(project_name: str) -> dict:
         {"key": "calibration", "label": "Calibration", "done": calibration_checked, "tool": "calibration"},
         {"key": "waq", "label": "WAQ run", "done": len(waq_his) > 0, "tool": "run-waq"},
     ]
-    return {
-        "exists": os.path.isdir(pdir),
+    return {"exists": os.path.isdir(pdir),
         "hyd_results": len(hyd_his), "waq_results": len(waq_his),
         "waq_scenarios": len(waq_scen), "gis_layers": gis_layers,
         "flow_projects": flows, "input_files": n_inputs, "grids": len(grid_files),
         "pipeline": pipeline,
         "pipeline_progress": round(100 * sum(p["done"] for p in pipeline) / len(pipeline)),
-        "last_result": max(stamps) if stamps else None,
-    }
+        "last_result": max(stamps) if stamps else None}
 
 # Simulation summary
 def _his_window(pr: ProjectResults, source: str, name: str, start, end):
@@ -327,15 +325,13 @@ def waq_checks(pr: ProjectResults, start, end, thresholds: dict | None = None) -
         last_worst = _round(np.nanmin(last) if below else np.nanmax(last), 4)
         pct = _round(100 * np.nanmean(np.any(exceed, axis=1)), 1)
         location = names[si] if 0 <= si < len(names) else f"Station {si + 1}"
-        checks.append({
-            "source": "waq", "key": var_name, "label": rule["label"], "unit": rule["unit"],
+        checks.append({"source": "waq", "key": var_name, "label": rule["label"], "unit": rule["unit"],
             "category": rule.get("category", "Water quality"), "value": worst,
             "current": last_worst, "location": location, "time": _iso(tt[ti]), 
             "severity": classify(worst, rule), "exceed_pct": pct,
             "ratio": limit_ratio(worst, rule), "scenario": pr.waq_name,
             "threshold": {"medium": rule["medium"], "high": rule["high"], "direction": rule.get("direction", "above")},
-            "detail": f"Exceeds medium limit {_round(100 * np.nanmean(np.any(exceed, axis=1)), 1)}% of the time",
-        })
+            "detail": f"Exceeds medium limit {_round(100 * np.nanmean(np.any(exceed, axis=1)), 1)}% of the time"})
     return checks
 
 def physics_checks(stats: dict, thresholds: dict | None = None) -> list[dict]:
@@ -347,16 +343,14 @@ def physics_checks(stats: dict, thresholds: dict | None = None) -> list[dict]:
             "category": rule["category"], "value": t, "current": stats.get("surface_temperature"),
             "location": "Lake surface", "time": stats.get("temperature_time"),
             "severity": classify(t, rule), "ratio": limit_ratio(t, rule), 
-            "threshold": {"medium": rule["medium"], "high": rule["high"], "direction": "above"}}
-        )
+            "threshold": {"medium": rule["medium"], "high": rule["high"], "direction": "above"}})
     v = stats.get("max_velocity")
     if v is not None and "current_speed" in phys:
         rule = phys["current_speed"]
         out.append({"source": "hyd", "key": "current_speed", "label": rule["label"], "unit": rule["unit"],
             "category": rule["category"], "value": v, "location": stats.get("max_velocity_station", "Lake"),
             "time": stats.get("temperature_time"), "severity": classify(v, rule), "ratio": limit_ratio(v, rule), 
-            "threshold": {"medium": rule["medium"], "high": rule["high"], "direction": "above"}}
-        )
+            "threshold": {"medium": rule["medium"], "high": rule["high"], "direction": "above"}})
     return out
 
 def quality_status(checks: list[dict]) -> dict:
@@ -377,8 +371,7 @@ def quality_status(checks: list[dict]) -> dict:
     return {"total": total, "ok": ok, "pct": round(100 * ok / total), "high": high, "medium": medium,
         "label": "Poor" if high else "Fair" if medium else "Good",
         "severity": "high" if high else "medium" if medium else "low",
-        "summary": " · ".join(parts) if parts else "All within limits"
-    }
+        "summary": " · ".join(parts) if parts else "All within limits"}
 
 def _limit_flag(checks: list[dict], key: str) -> dict | None:
     """Physical thresholds attached to the matching KPI (Surface Temperature / Max Current Speed)."""
@@ -386,8 +379,7 @@ def _limit_flag(checks: list[dict], key: str) -> dict | None:
     if c is None: return None
     th = c["threshold"]
     return {"severity": c["severity"], "text": f"{c['label']}: {c['value']} {c['unit']} "
-        f"(medium ≥ {th['medium']}, high ≥ {th['high']} {c['unit']})"
-    }
+        f"(medium ≥ {th['medium']}, high ≥ {th['high']} {c['unit']})"}
 
 def risk_level(checks: list[dict]) -> dict:
     n_high = sum(c["severity"] == "high" for c in checks)
@@ -407,8 +399,7 @@ def _strat_hint(stats: dict) -> str:
     return (f"Surface: {f('surface_temperature')}°C - Bottom: {f('bottom_temperature')}°C{depth}. "
         f"Surface = uppermost wet layer, bottom = deepest wet layer at each HYD station "
         f"({stats.get('n_layers', '-')} model layers); mean over stations at the end of the period. "
-        "≥ 3°C stratified · 1 - 3°C weak layering · < 1°C well mixed."
-    )
+        "≥ 3°C stratified · 1 - 3°C weak layering · < 1°C well mixed.")
 
 def _strat_label(dt):
     if dt is None: return "—"
@@ -423,8 +414,7 @@ def summarize(project_name: str, end: str | None, period: str | None) -> dict:
     if not (pr.has_hyd or pr.has_waq):
         return {**base, "mode": "empty", "kpis": [], "checks": [], "contributions": [],
             "risk_distribution": {"high": 0, "medium": 0, "low": 0}, "gauges": {}, "quality": [],
-            "data_source": "No simulation results"
-        }
+            "data_source": "No simulation results"}
     times = pr.times("hyd") if pr.has_hyd else pr.times("waq")
     start, end_ts, days = resolve_window(times, end, period)
     stats = hyd_stats(pr, start, end_ts) if pr.has_hyd else {}
@@ -433,18 +423,15 @@ def summarize(project_name: str, end: str | None, period: str | None) -> dict:
     if not pr.has_waq:
         checks.append({"source": "model", "key": "no_waq", "label": "No WAQ results", "unit": "", 
             "category": "Model", "value": None, "location": "Project", "time": None, "severity": "info",
-            "detail": "Create and run a WAQ scenario to evaluate water-quality thresholds."
-        })
+            "detail": "Create and run a WAQ scenario to evaluate water-quality thresholds."})
     if info["waq"].get("synthetic"):
         checks.append({"source": "model", "key": "synthetic", "label": "Synthetic demo results", "unit": "",
             "category": "Model", "value": None, "location": "Project", "time": None, "severity": "info",
-            "detail": "Generated by backend/tools/make_demo_results.py - not a real simulation."
-        })
+            "detail": "Generated by backend/tools/make_demo_results.py - not a real simulation."})
     wq, risk = quality_status(checks), risk_level(checks)
     span = f"{days:g} d"
     def delta(a, b): return _round(a - b, 2) if (a is not None and b is not None) else None
-    kpis = [
-        {"key": "surface_temperature", "label": "Surface Temperature", "value": stats.get("surface_temperature"),
+    kpis = [{"key": "surface_temperature", "label": "Surface Temperature", "value": stats.get("surface_temperature"),
          "unit": "°C", "decimals": 1, "icon": "temperature", "delta": delta(stats.get("surface_temperature"), stats.get("surface_temperature_start")),
          "delta_unit": "°C", "delta_label": f"over {span}", "hint": "Mean of HYD stations, uppermost wet layer",
          "limit": _limit_flag(checks, "surface_temperature")},
@@ -462,30 +449,25 @@ def summarize(project_name: str, end: str | None, period: str | None) -> dict:
             + (f" · medium: {', '.join(wq['medium'])}" if wq["medium"] else "")) if wq["total"] else wq["summary"]},
         {"key": "risk", "label": "Risk Level (Overall)", "value": risk["level"], "unit": "",
          "status": f"{risk['high']} high · {risk['medium']} medium", "icon": "risk",
-         "severity": "high" if risk["level"] == "High" else "medium" if "Moderate" in risk["level"] else "low"},
-    ]
+         "severity": "high" if risk["level"] == "High" else "medium" if "Moderate" in risk["level"] else "low"}]
     quality = sorted([c for c in checks if c["source"] == "waq" and c.get("ratio") is not None],
-        key=lambda c: (constants.SEVERITY_ORDER[c["severity"]], -(c["ratio"] or 0))
-    )
+        key=lambda c: (constants.SEVERITY_ORDER[c["severity"]], -(c["ratio"] or 0)))
     critical = [c for c in quality if c["source"] == "waq"][:2]
     gauges = {"quality": wq,
         "stratification": {"value": stats.get("stratification"), "surface": stats.get("surface_temperature"),
             "bottom": stats.get("bottom_temperature"), "label": _strat_label(stats.get("stratification")), "hint": _strat_hint(stats)},
         "critical": [{"label": c["label"], "value": c["value"], "unit": c["unit"], "severity": c["severity"],
-            "location": c["location"], "key": c["key"]} for c in critical],
-    }
+            "location": c["location"], "key": c["key"]} for c in critical]}
     hyd_label = info["hyd"]["scenario"] or "-"
     waq_label = info["waq"]["scenario"] or "no WAQ"
-    return {
-        **base, "mode": "simulation",
+    return {**base, "mode": "simulation",
         "data_source": f"HYD {hyd_label} · WAQ: {waq_label}" + (" (synthetic)" if info["waq"].get("synthetic") else ""),
         "window": {"start": _iso(start), "end": _iso(end_ts), "days": days, "period": period or "7d"},
         "range": {"start": _iso(times[0]) if len(times) else None, "end": _iso(times[-1]) if len(times) else None},
         "kpis": kpis, "gauges": gauges, "stats": stats,
         "contributions": pr.source_discharge(start, end_ts) if pr.has_hyd else [], "quality": quality,
         "checks": sorted(checks, key=lambda c: (constants.SEVERITY_ORDER.get(c["severity"], 9), c["label"])),
-        "risk_distribution": {sev: sum(c["severity"] == sev for c in checks) for sev in ("high", "medium", "low")},
-    }
+        "risk_distribution": {sev: sum(c["severity"] == sev for c in checks) for sev in ("high", "medium", "low")}}
 
 def alerts_from_checks(checks: list[dict], limit: int = 20) -> list[dict]:
     alerts = []
@@ -495,8 +477,7 @@ def alerts_from_checks(checks: list[dict], limit: int = 20) -> list[dict]:
         alerts.append({
             "id": f"{c['source']}-{c['key']}-{c.get('location')}", "severity": c["severity"], "title": msg,
             "category": c["category"], "location": c.get("location"), "time": c.get("time"),
-            "detail": c.get("detail"), "scenario": c.get("scenario"), "key": c["key"], "source": c["source"],
-        })
+            "detail": c.get("detail"), "scenario": c.get("scenario"), "key": c["key"], "source": c["source"]})
     alerts.sort(key=lambda a: (constants.SEVERITY_ORDER[a["severity"]], -(pd.Timestamp(a["time"]).value if a["time"] else 0)))
     return alerts[:limit]
 
@@ -558,8 +539,7 @@ def context_signature(project_name: str) -> str:
     """Changes when a PROJECT base-layer file is added / edited / deleted (cache key for /dashboard/layers)."""
     out_dir = os.path.join(project_dir(project_name), "others")
     return ",".join(f"{f}:{_file_mtime(os.path.join(out_dir, f)) or 0}"
-        for k in constants.CONTEXT_LAYERS for f, _ in context_files(out_dir, k)
-    )
+        for k in constants.CONTEXT_LAYERS for f, _ in context_files(out_dir, k))
 
 @lru_cache(maxsize=16)
 def _sample_geojson_cached(path: str, step: int, mtime: float) -> dict | None:   # mtime: file edited -> re-read

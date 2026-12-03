@@ -43,9 +43,7 @@ def flow_project(user=Depends(functions.basic_auth), body: dict = Depends(functi
             if len(soils) > 0:
                 for soil in soils:
                     soil_type, soil_depth = soil.split('.')[0].split('_')
-                    temp = [
-                        constants.SOIL_REVERSE[soil_type], constants.SOIL_DEPTH_REVERSE[soil_depth]
-                    ]
+                    temp = [constants.SOIL_REVERSE[soil_type], constants.SOIL_DEPTH_REVERSE[soil_depth]]
                     soil_dict.append({'value': soil.removesuffix('.tif'), 'label': (' - ').join(temp)})
                 soil_dict.append({'value': 'soilthickness', 'label': 'soilthickness'})
                 content['soil'] = soil_dict
@@ -94,8 +92,7 @@ def water_upload(projectName: str = Form(...), file: UploadFile = File(...),
         if os.path.exists(water_dir): shutil.rmtree(water_dir)
         os.makedirs(water_dir, exist_ok=True)
         filename = file.filename
-        if not filename:
-            return JSONResponse({'status': 'error', 'message': 'File name is missing.'}, status_code=400)
+        if not filename: return JSONResponse({'status': 'error', 'message': 'File name is missing.'}, status_code=400)
         water_path = os.path.normpath(os.path.join(water_dir, filename))
         with open(water_path, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
@@ -104,10 +101,8 @@ def water_upload(projectName: str = Form(...), file: UploadFile = File(...),
         # Water area for the dashboard: <project>/others/lake__<scenario>.geojson (one file per Wflow scenario)
         path = functions.context_file(project_name, 'lake', flowName, '.geojson')
         (water_gdf.to_crs("EPSG:4326") if water_gdf.crs else water_gdf).to_file(path, driver='GeoJSON')
-        content = {
-            'message': 'Water area uploaded successfully.',
-            "water_area": json.loads(water_gdf.to_json())
-        }
+        content = {'message': 'Water area uploaded successfully.',
+            "water_area": json.loads(water_gdf.to_json())}
         return JSONResponse({'status': 'ok', 'content': content})
     except Exception as e: functions.error('/water_upload', e)
 
@@ -171,8 +166,7 @@ def clip_dem(body: dict = Depends(functions.json_body), user=Depends(functions.b
         with xr.open_dataset(terrain_path, engine="rasterio") as src:
             var_name = list(src.data_vars)[0]
             terrain = src[var_name].squeeze(drop=True).load()
-            if terrain.rio.crs is None:
-                return JSONResponse({'status': 'error', 'message': 'DEM has no CRS defined.'})
+            if terrain.rio.crs is None: return JSONResponse({'status': 'error', 'message': 'DEM has no CRS defined.'})
             catchment = catchment_WGS84.to_crs(terrain.rio.crs)
             buffer = 10*terrain.rio.resolution()[0] if not terrain.rio.crs.is_geographic else 0.001
             catchment_buffer = catchment.buffer(buffer)
@@ -197,10 +191,8 @@ def clip_dem(body: dict = Depends(functions.json_body), user=Depends(functions.b
             raw_dir = os.path.normpath(os.path.join(flow_dir, 'raw'))
             os.makedirs(raw_dir, exist_ok=True)
             raw_path = os.path.normpath(os.path.join(raw_dir, 'dtm_raw.tif'))
-            profile = {
-                "driver": "GTiff", "count": 1, "dtype": np.float32, "crs": crs,
-                "height": height, "width": width, "transform": transform
-            }
+            profile = {"driver": "GTiff", "count": 1, "dtype": np.float32, "crs": crs,
+                "height": height, "width": width, "transform": transform}
             flow_functions.write_geotif(terrain_values, profile, raw_path, nodata)
         return JSONResponse({"status": "ok", "message": f"DEM is clipped successfully."})
     except Exception as e: functions.error('/clip_dem', e)
@@ -251,12 +243,9 @@ def data_upload(body: dict = Depends(functions.json_body), user=Depends(function
             if not os.path.exists(terrain_path):
                 return JSONResponse({'status': 'error', 'message': "Cannot find terrain data. Please process terrain first."})
             with rasterio.open(terrain_path) as src:
-                resolution_x, resolution_y = src.res
-                buffer = max(abs(resolution_x), abs(resolution_y))
+                resolution_x, resolution_y = src.res; buffer = max(abs(resolution_x), abs(resolution_y))
                 catchment_projected = catchment.to_crs(src.crs)
-                catchment_buffer = gpd.GeoDataFrame(
-                    geometry=catchment_projected.buffer(buffer), crs=catchment_projected.crs,
-                )
+                catchment_buffer = gpd.GeoDataFrame(geometry=catchment_projected.buffer(buffer), crs=catchment_projected.crs)
             gdf = data_functions.raster_vector(land_path, df, catchment_buffer)
             if len(gdf) == 0: return JSONResponse({'status': 'error', 'message': 'No Land Cover data found.'})
             content = json.loads(gdf.to_json())
@@ -284,9 +273,7 @@ def data_upload(body: dict = Depends(functions.json_body), user=Depends(function
                 land_dir = os.path.normpath(os.path.join(flow_dir, 'landcover'))
                 if not os.path.exists(land_dir): os.makedirs(land_dir)
                 # Land cover data from CORINE 2018
-                corine_path = os.path.normpath(
-                    os.path.join(SOURCE_BACKEND, 'flow_samples', 'landcover', 'U2018_CLC2018_V2020_20u1.zip')
-                )
+                corine_path = os.path.normpath(os.path.join(SOURCE_BACKEND, 'flow_samples', 'landcover', 'U2018_CLC2018_V2020_20u1.zip'))
                 with zipfile.ZipFile(corine_path, "r") as zip_ref:
                     name = os.path.basename(corine_path).replace(".zip", ".tif")
                     with zip_ref.open(name) as f:
@@ -310,16 +297,13 @@ def data_upload(body: dict = Depends(functions.json_body), user=Depends(function
                 lai_path = os.path.normpath(os.path.join(land_dir, "corine_lai.csv"))
                 flow_functions.create_LAI(land_corine, terrain, lai_path, NODATA_FLWDR)
                 # Convert raster to GeoDataFrame
-                catchment_buffer = gpd.GeoDataFrame(
-                    geometry=catchment_projected.buffer(buffer), crs=catchment_projected.crs,
-                )
+                catchment_buffer = gpd.GeoDataFrame(geometry=catchment_projected.buffer(buffer), crs=catchment_projected.crs)
                 gdf = data_functions.raster_vector(land_path, df, catchment_buffer)
                 if len(gdf) == 0: return JSONResponse({'status': 'error', 'message': 'No Land Cover data found.'})
                 content = json.loads(gdf.to_json())
         elif key == "check-river":
             river_path = os.path.normpath(os.path.join(flow_dir, 'river', 'river.gpkg'))
-            if not os.path.exists(river_path):
-                return JSONResponse({'status': 'error', 'message': 'No river data found.'})
+            if not os.path.exists(river_path): return JSONResponse({'status': 'error', 'message': 'No river data found.'})
             gdf = gpd.read_file(river_path)
             if gdf.crs != "EPSG:4326": gdf = gdf.to_crs("EPSG:4326")
             content = json.loads(gdf.to_json())
@@ -351,8 +335,7 @@ def soil_upload(body: dict = Depends(functions.json_body), user=Depends(function
     try:
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         flow_name, layer = body.get('flowName'), body.get('layerName')
-        if not flow_name or not layer:
-            return JSONResponse({'status': 'error', 'message': 'Missing scenario or layer name.'})
+        if not flow_name or not layer: return JSONResponse({'status': 'error', 'message': 'Missing scenario or layer name.'})
         file_name = f"flows/{flow_name}/soil/{layer}.tif"
         project_root = os.path.abspath(os.path.join(PROJECT_ROOT, project_name))
         soil_path = os.path.normpath(os.path.join(project_root, file_name))
@@ -361,11 +344,8 @@ def soil_upload(body: dict = Depends(functions.json_body), user=Depends(function
         if not os.path.exists(soil_path):
             return JSONResponse({'status': 'error', 'message': f"Soil layer '{layer}' not found. Download soil data first."})
         with rasterio.open(soil_path) as src:
-            data = src.read(1, masked=True)
-            values = data.compressed()
-            values = values[np.isfinite(values)]
-            if values.size == 0:
-                return JSONResponse({'status': 'error', 'message': f"Soil layer '{layer}' has no valid values."})
+            data = src.read(1, masked=True); values = data.compressed(); values = values[np.isfinite(values)]
+            if values.size == 0: return JSONResponse({'status': 'error', 'message': f"Soil layer '{layer}' has no valid values."})
             vmin, vmax = float(values.min()), float(values.max())
             west, south, east, north = transform_bounds(src.crs, "EPSG:4326", *src.bounds)
         bounds = [[south, west], [north, east]]
@@ -380,12 +360,9 @@ def river_upload(file: UploadFile = File(...), key: str = Form(...), threshold: 
     try:
         filename = file.filename or ""
         ext = os.path.splitext(filename)[1].lower()
-        if key == "river-raster" and ext != ".tif":
-            return JSONResponse({'status': 'error', 'message': 'Raster data must be in *.tif format.'})
-        if key == "river-vector" and ext != ".geojson":
-            return JSONResponse({'status': 'error', 'message': 'Vector data must be in *.geojson format.'})
-        if key not in ("river-raster", "river-vector"):
-            return JSONResponse({"status": "error", "message": "Invalid river data type."})
+        if key == "river-raster" and ext != ".tif": return JSONResponse({'status': 'error', 'message': 'Raster data must be in *.tif format.'})
+        if key == "river-vector" and ext != ".geojson": return JSONResponse({'status': 'error', 'message': 'Vector data must be in *.geojson format.'})
+        if key not in ("river-raster", "river-vector"): return JSONResponse({"status": "error", "message": "Invalid river data type."})
         gdf = None
         if ext == ".tif":
             with tempfile.NamedTemporaryFile(delete=False, suffix=".tif") as temp_file:
@@ -400,8 +377,7 @@ def river_upload(file: UploadFile = File(...), key: str = Form(...), threshold: 
             mask = (flwacc >= float(threshold)).astype(np.uint8)
             skeleton = skeletonize(mask).astype(np.uint8)
             graph = sknw.build_sknw(skeleton, multi=False) 
-            del skeleton, mask, flwacc
-            lines = []
+            del skeleton, mask, flwacc; lines = []
             for s, e in graph.edges():
                 pts = graph[s][e]['pts']  # Nx2 array: row, col
                 # Convert row, col to x, y CRS
@@ -502,16 +478,21 @@ async def save_forcing_weather(request: Request, user=Depends(functions.basic_au
         async with lock:
             renew_task = asyncio.create_task(data_functions.renew_redis_lock(lock, ttl=120, interval=30))
             try:
-                content = await asyncio.to_thread(data_functions.write_forcing,
-                    flow_dir, start, end, time_zone, interval, df
-                )
-                if renew_task.done() and not renew_task.result():
-                    content = {'status': 'error', 'message': 'Failed to renew redis lock.'}
+                content = await asyncio.to_thread(data_functions.write_forcing, flow_dir, start, end, time_zone, interval, df)
+                if renew_task.done() and not renew_task.result(): content = {'status': 'error', 'message': 'Failed to renew redis lock.'}
             finally:
                 renew_task.cancel()
                 with suppress(asyncio.CancelledError): await renew_task
             return JSONResponse(content)
     except Exception as e: functions.error('/save_forcing_weather', e)
+
+def _cached_res(wflow_dir: str):
+    """Resolution (m) of the existing Flow Estimation viewer cache; None = auto or no cache yet."""
+    try:
+        with open(os.path.join(flow_connection.model_paths(wflow_dir)["cache"], "meta.json"), encoding="utf-8") as f:
+            grid = json.load(f).get("grid") or {}
+        return None if grid.get("res_auto") else float(grid["res_m"])
+    except Exception: return None
 
 @router.post("/flow_init")
 async def flow_init(request: Request, user=Depends(functions.basic_auth)):
@@ -520,6 +501,11 @@ async def flow_init(request: Request, user=Depends(functions.basic_auth)):
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         flow_name, res = body.get('flowName'), body.get("res")
         wflow_dir = flow_connection.wflow_dir(project_name, flow_name)
+        # /flow_init is a read route (viewers may open Flow Estimation). Read-only users never force a rebuild or
+        # change the resolution of the owner's cache: only a missing / outdated cache is built, with its current resolution
+        if not functions.can_edit_project(request, body.get('projectName'), user):
+            body["rebuild"] = False
+            res = _cached_res(wflow_dir)
         try:
             reason = "rebuild requested" if body.get("rebuild") else flow_connection.needs_rebuild(wflow_dir, res)
         except FileNotFoundError as e:
@@ -591,10 +577,8 @@ def wflow_frame(var: str, i: int, request: Request, project_name: str = Query(al
     flow_name: str = Query(alias="flowName"), model_folder: str = Query(None, alias="modelFolder"), user=Depends(functions.basic_auth)):
     wflow_dir, meta, err = flow_connection.wflow_ctx(project_name, flow_name, model_folder, user, _META)
     if meta is None: return flow_connection.not_ready(err or "Viewer data not available.")
-    if var not in meta["variables"]:
-        return JSONResponse(status_code=404, content={"status": "error", "message": f"Unknown variable {var}"})
-    if not 0 <= i < len(meta["times"]):
-        return JSONResponse(status_code=404, content={"status": "error", "message": f"Frame {i} out of range"})
+    if var not in meta["variables"]: return JSONResponse(status_code=404, content={"status": "error", "message": f"Unknown variable {var}"})
+    if not 0 <= i < len(meta["times"]): return JSONResponse(status_code=404, content={"status": "error", "message": f"Frame {i} out of range"})
     return flow_connection.get_bin(request, flow_connection.frame_bytes(wflow_dir, meta, var, i))
 
 @router.get("/wflow_stat/{var}/{stat}")
@@ -604,8 +588,7 @@ def wflow_stat(var: str, stat: str, request: Request, project_name: str = Query(
     wflow_dir, meta, err = flow_connection.wflow_ctx(project_name, flow_name, model_folder, user, _META)
     if meta is None: return flow_connection.not_ready(err or "Viewer data not available.")
     try: arr = flow_connection.stat_array(wflow_dir, meta, var, stat, threshold)
-    except (ValueError, KeyError) as e:
-        return JSONResponse(status_code=400, content={"status": "error", "message": str(e)})
+    except (ValueError, KeyError) as e: return JSONResponse(status_code=400, content={"status": "error", "message": str(e)})
     fin = arr[np.isfinite(arr)]
     hdr = {"X-Stat-Min": f"{float(fin.min()) if fin.size else 0:g}",
         "X-Stat-Max": f"{float(np.percentile(fin, 99)) if fin.size else 1:g}"}
@@ -616,8 +599,7 @@ def wflow_point(lat: float, lon: float, project_name: str = Query(alias="project
     model_folder: str = Query(None, alias="modelFolder"), vars: str = Query(None), user=Depends(functions.basic_auth)):
     wflow_dir, meta, err = flow_connection.wflow_ctx(project_name, flow_name, model_folder, user, _META)
     if meta is None: return flow_connection.not_ready(err or "Viewer data not available.")
-    if not (math.isfinite(lat) and math.isfinite(lon)):
-        return JSONResponse({"status": "error", "message": "Invalid coordinates."})
+    if not (math.isfinite(lat) and math.isfinite(lon)): return JSONResponse({"status": "error", "message": "Invalid coordinates."})
     wanted = [v for v in vars.split(",") if v] if vars else None
     out = flow_connection.point_series(wflow_dir, meta, lat, lon, wanted)
     if out is None: return JSONResponse({"status": "error", "message": ""})
@@ -629,13 +611,9 @@ def wflow_velocity(i: int, request: Request, project_name: str = Query(alias="pr
     user=Depends(functions.basic_auth)):
     project_name, _ = functions.project_definer(project_name, user)
     wflow_dir = os.path.normpath(os.path.join(PROJECT_ROOT, project_name, "flows", flow_name, model_folder or "wflow_model"))
-    if flow_connection.cache_busy(wflow_dir):
-        return flow_connection.not_ready("Viewer data is being rebuilt, try again in a moment.")
+    if flow_connection.cache_busy(wflow_dir): return flow_connection.not_ready("Viewer data is being rebuilt, try again in a moment.")
     try: meta = flow_connection.fresh_meta(wflow_dir, _META)
-    except FileNotFoundError:
-        return JSONResponse(status_code=404, content={"status": "error", "message": "Viewer data not initialized."})
-    if not meta.get("velocity"):
-        return JSONResponse(status_code=404, content={"status": "error", "message": "No velocity field in this output."})
-    if not 0 <= i < len(meta["times"]):
-        return JSONResponse(status_code=404, content={"status": "error", "message": f"Frame {i} out of range"})
+    except FileNotFoundError: return JSONResponse(status_code=404, content={"status": "error", "message": "Viewer data not initialized."})
+    if not meta.get("velocity"): return JSONResponse(status_code=404, content={"status": "error", "message": "No velocity field in this output."})
+    if not 0 <= i < len(meta["times"]): return JSONResponse(status_code=404, content={"status": "error", "message": f"Frame {i} out of range"})
     return flow_connection.get_bin(request, flow_connection.velocity_bytes(wflow_dir, meta, i))

@@ -43,12 +43,10 @@ def model_basemap(model, region:dict, res:int):
 
 def model_river(model, uparea:float, river_geom_fn:str|None='river_network', min_rivwth:float=1.0, min_rivdph:float=0.3, smooth_len:float=500):
     # Reference: https://deltares.github.io/hydromt_wflow/stable/api/_generated/hydromt_wflow.WflowSbmModel.setup_rivers.html
-    output_names = {
-        'river__length': 'river_length', 'river__width': 'river_width', 'river__slope': 'river_slope',
+    output_names = {'river__length': 'river_length', 'river__width': 'river_width', 'river__slope': 'river_slope',
         'river_bank_water__depth': 'river_bank_depth', # Bankfull depth of river, default is 1.0 m
         'river_water_flow__manning_n_parameter': 'river_manning_n', # Manning's roughness, default is 0.036
-        'river_bank_water__elevation': 'river_bank_elevation', 'river_location__mask': 'river_mask'
-    }
+        'river_bank_water__elevation': 'river_bank_elevation', 'river_location__mask': 'river_mask'}
     model.setup_rivers(
         hydrography_fn='my_hydro', river_geom_fn=river_geom_fn, 
         river_upa=uparea, # Minimum upstream area threshold for the river map [km2]
@@ -70,17 +68,14 @@ def model_river(model, uparea:float, river_geom_fn:str|None='river_network', min
 
 def model_soil(model, soil_layers:list):
     # Reference: https://deltares.github.io/hydromt_wflow/stable/api/_generated/hydromt_wflow.WflowSbmModel.setup_soilmaps.html
-    soil_names = {
-        'soil__thickness': 'soil_thickness', 'soil_layer_water__brooks_corey_exponent': 'soil_brooks_corey_c',
+    soil_names = {'soil__thickness': 'soil_thickness', 'soil_layer_water__brooks_corey_exponent': 'soil_brooks_corey_c',
         'soil_surface_water__vertical_saturated_hydraulic_conductivity': 'soil_ksat_vertical', 
         'soil_water__residual_volume_fraction': 'soil_theta_r', 'soil_water__saturated_volume_fraction': 'soil_theta_s', 
-        'soil_water__vertical_saturated_hydraulic_conductivity_scale_parameter': 'soil_f'
-    }
+        'soil_water__vertical_saturated_hydraulic_conductivity_scale_parameter': 'soil_f'}
     model.setup_soilmaps(
         soil_fn='soilgrids', ptf_ksatver='brakensiek', # 'brakensiek', 'cosby'
         wflow_thicknesslayers=soil_layers, # Thickness of soil layers [mm] for wflow_sbm soil model
-        output_names=soil_names
-    )
+        output_names=soil_names)
     return model
 
 def model_landuse(model, luc_fn, lulc_mapping_fn, lai_fn):
@@ -101,13 +96,11 @@ def model_forcing(model):
     model.setup_temp_pet_forcing(
         temp_pet_fn='weather_forcing', pet_method='debruin', # 'debruin', 'makkink', 'penman-monteith_rh_simple', 'penman-monteith_tdew'
         press_correction=False, temp_correction=True, wind_correction=True,
-        wind_altitude=10, reproj_method='nearest', fillna_method='nearest', dem_forcing_fn='dtm', skip_pet=False
-    )
+        wind_altitude=10, reproj_method='nearest', fillna_method='nearest', dem_forcing_fn='dtm', skip_pet=False)
     return model
 
 def model_constant_pars(model, params_input:dict):
-    model.setup_constant_pars(
-        subsurface_water__horizontal_to_vertical_saturated_hydraulic_conductivity_ratio = params_input['k_sat_ratio'],
+    model.setup_constant_pars(subsurface_water__horizontal_to_vertical_saturated_hydraulic_conductivity_ratio = params_input['k_sat_ratio'],
         snowpack__degree_day_coefficient = params_input['dd_snow'],
         soil_surface_water__infiltration_reduction_parameter = params_input['inf_red'],
         vegetation_canopy_water__mean_evaporation_to_mean_precipitation_ratio = params_input['canopy_evap_ratio'],
@@ -120,8 +113,7 @@ def model_constant_pars(model, params_input:dict):
         snowpack__liquid_water_holding_capacity = params_input['snow_liq_cap'],
         glacier_ice__degree_day_coefficient = params_input['dd_glacier'],
         glacier_firn_accumulation__snowpack_dry_snow_leq_depth_fraction = params_input['firn_dry_frac'],
-        glacier_ice__melting_temperature_threshold = params_input['melt_t0_glacier']
-    )
+        glacier_ice__melting_temperature_threshold = params_input['melt_t0_glacier'])
     return model
 
 def _get_mask(staticmaps):
@@ -209,12 +201,10 @@ def _model_features(model, model_cfg):
         return int(np.count_nonzero(np.nan_to_num(np.asarray(grid[var].values, dtype=float)) > 0))
     river_cells = count("river_mask")
     reservoir_maps = [n for n in names if n.startswith("reservoir")]
-    return {
-        "river": river_cells > 0,
+    return {"river": river_cells > 0,
         "reservoir": bool(model_cfg.get("reservoir__flag")) and bool(reservoir_maps),
         "snow": bool(model_cfg.get("snow__flag", False)),
-        "glacier": bool(model_cfg.get("glacier__flag", False)), "_river_cells": river_cells,
-    }
+        "glacier": bool(model_cfg.get("glacier__flag", False)), "_river_cells": river_cells}
 
 def resolve_outputs(params_output, model, model_cfg, logger=None):
     chosen = {k for k, v in (params_output or {}).items() if v}
@@ -222,12 +212,10 @@ def resolve_outputs(params_output, model, model_cfg, logger=None):
     unknown = sorted(chosen - set(constants.OUTPUT_VARS))
     if unknown: raise ValueError(f"Unsupported output variable: {unknown}")
     feat = _model_features(model, model_cfg)
-    reasons = {
-        "river": f"no river cells in the model (river_mask has {feat['_river_cells']} cells; lower 'uparea' or check the region)",
+    reasons = {"river": f"no river cells in the model (river_mask has {feat['_river_cells']} cells; lower 'uparea' or check the region)",
         "reservoir": "the model has no lakes/reservoirs (reservoir__flag = false or no reservoir maps)",
         "snow": "snow modelling is disabled (snow__flag = false)",
-        "glacier": "glacier modelling is disabled (glacier__flag = false)",
-    }
+        "glacier": "glacier modelling is disabled (glacier__flag = false)"}
     variables, dropped, used_names = {}, {}, {}
     for key in constants.OUTPUT_VARS:
         if key not in chosen: continue
@@ -268,10 +256,8 @@ def model_writer(model, configs:dict, params_output:dict, logger, max_output_gb=
                 f"(e.g. drop overland_volume) or use a coarser model resolution.")
     configs["output"] = build_output_config(variables, _current_output_cfg(model))
     model.setup_config({"output": configs["output"]})
-    model.write(
-        grid_filename='static_grid.nc', geoms_folder='staticgeoms',
-        forcing_filename='weather_forcing.nc', states_filename='model_state.nc'
-    )
+    model.write(grid_filename='static_grid.nc', geoms_folder='staticgeoms',
+        forcing_filename='weather_forcing.nc', states_filename='model_state.nc')
     return dropped
 
 def model_validate_config(toml_path, logger):

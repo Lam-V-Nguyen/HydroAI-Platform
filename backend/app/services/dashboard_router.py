@@ -104,8 +104,7 @@ async def dashboard_waq_scenarios(request: Request, user=Depends(functions.basic
 async def dashboard_summary(request: Request, user=Depends(functions.basic_auth)):
     try:
         body = await _body(request)
-        project = _project(body, user)
-        end, period = body.get("end"), body.get("period", "7d")
+        project = _project(body, user); end, period = body.get("end"), body.get("period", "7d")
         key = f"summary:{project}:{_version(project)}:{dfn.thresholds_version(project)}:{end}:{period}"
         data = await _cached(request, key, dfn.summarize, project, end, period)
         return {"status": "ok", **data}
@@ -115,8 +114,7 @@ async def dashboard_summary(request: Request, user=Depends(functions.basic_auth)
 async def dashboard_alerts(request: Request, user=Depends(functions.basic_auth)):
     try:
         body = await _body(request)
-        project = _project(body, user)
-        end, period = body.get("end"), body.get("period", "7d")
+        project = _project(body, user); end, period = body.get("end"), body.get("period", "7d")
         key = f"summary:{project}:{_version(project)}:{dfn.thresholds_version(project)}:{end}:{period}"
         summary = await _cached(request, key, dfn.summarize, project, end, period)
         alerts = dfn.alerts_from_checks(summary["checks"], limit=200)
@@ -168,8 +166,7 @@ async def dashboard_station(request: Request, user=Depends(functions.basic_auth)
 async def dashboard_profile(request: Request, user=Depends(functions.basic_auth)):
     try:
         body = await _body(request)
-        project = _project(body, user)
-        pr = dres.ProjectResults(project)
+        project = _project(body, user); pr = dres.ProjectResults(project)
         data = await asyncio.to_thread(pr.profile, body.get("source", "hyd"), 
             body.get("name", "temperature"), body.get("station"), body.get("time"))
         if data.get("empty"):
@@ -190,17 +187,14 @@ async def dashboard_layers(request: Request, user=Depends(functions.basic_auth))
 def _require_edit(request: Request, body: dict, user: str) -> None:
     """Saving thresholds changes the project: /dashboard/* counts as read-only in project_definer, so check here.
     Allowed: the owner, an 'edit' share, an administrator for the sample projects; never a viewer account."""
+    if functions.can_edit_project(request, body.get("projectName"), user): return
     u = functions.current_user(request)
-    if u is None or not u.can_write: raise HTTPException(status_code=403, detail="Read-only account (viewer)")
+    if u is None or not u.can_write: raise HTTPException(status_code=403, detail=functions.READ_ONLY_ACCOUNT_MSG)
     name = (body.get("projectName") or "").strip().strip("/").split("/")[-1]
-    owner, project = functions.split_project_ref(name, user)
+    owner, _ = functions.split_project_ref(name, user)
     if owner == functions.PUBLIC_OWNER or user == "admin":
-        if not u.is_admin:
-            raise HTTPException(status_code=403, detail="The sample project is read-only. Copy it to your own projects first.")
-    elif owner != user:
-        from services import auth_store
-        if auth_store.share_access(owner, project, user) != "edit":
-            raise HTTPException(status_code=403, detail="Read-only shared project (view access)")
+        raise HTTPException(status_code=403, detail="The sample project is read-only. Copy it to your own projects first.")
+    raise HTTPException(status_code=403, detail=functions.READ_ONLY_SHARE_MSG)
 
 @router.post("/thresholds")
 async def dashboard_thresholds(request: Request, user=Depends(functions.basic_auth)):
@@ -225,14 +219,11 @@ async def dashboard_thresholds(request: Request, user=Depends(functions.basic_au
 # Weather Live
 @router.post("/weather")
 async def dashboard_weather(request: Request, user=Depends(functions.basic_auth)):
-    """
-    Body: {projectName, sources: ["frost", "metno", "openmeteo"] | null, force: bool}. 
-    Cached per source in dweather.
-    """
+    """Body: {projectName, sources: ["frost", "metno", "openmeteo"] | null, force: bool}. 
+    Cached per source in dweather."""
     try:
         body = await _body(request)
-        project = _project(body, user)
-        sources = body.get("sources")
+        project = _project(body, user); sources = body.get("sources")
         if not sources and body.get("source") not in (None, "", "auto"):     # compatibility with the old body
             sources = [body["source"]]
         data = await asyncio.to_thread(dweather.get_weather, project, sources or None, bool(body.get("force")))
@@ -253,8 +244,7 @@ async def dashboard_pollution_init(request: Request, user=Depends(functions.basi
 @router.post("/pollution/frame")
 async def dashboard_pollution_frame(request: Request, user=Depends(functions.basic_auth)):
     try:
-        body = await _body(request)
-        project = _project(body, user)
+        body = await _body(request); project = _project(body, user)
         data = await asyncio.to_thread(dpol.pollution_frame, project, body.get("name"), body.get("layer"), body.get("time"))
         return {"status": "ok", **data}
     except ValueError as e: functions.error("/dashboard/pollution/frame", e, 404)
@@ -272,11 +262,12 @@ async def dashboard_extras_status(request: Request, user=Depends(functions.basic
 @router.post("/movement/init")
 async def dashboard_movement_init(request: Request, user=Depends(functions.basic_auth)):
     try:
-        body = await _body(request)
-        project = _project(body, user)
+        body = await _body(request); project = _project(body, user)
+        # Read-only users share the owner's cache: they may build it once (defaults) but never rebuild or change it
+        editable = functions.can_edit_project(request, body.get("projectName"), user)
         async with dext.movement_lock(project):
-            data = await asyncio.to_thread(dext.movement_init, 
-                project, body.get("res"), body.get("layer"), bool(body.get("rebuild")))
+            data = await asyncio.to_thread(dext.movement_init,
+                project, body.get("res"), body.get("layer"), bool(body.get("rebuild")), editable)
         if data.get("error"): return {"status": "unavailable", "message": data["error"]}
         return {"status": "ok", **data}
     except Exception as e: functions.error("/dashboard/movement/init", e)
@@ -284,8 +275,7 @@ async def dashboard_movement_init(request: Request, user=Depends(functions.basic
 @router.post("/wflow/init")
 async def dashboard_wflow_init(request: Request, user=Depends(functions.basic_auth)):
     try:
-        body = await _body(request)
-        project = _project(body, user)
+        body = await _body(request); project = _project(body, user)
         # The page remembers the last scenario in the browser (one key for ALL projects), so the requested name
         # may belong to another project or to a scenario without output -> only accept a scenario of THIS
         # project that has a Wflow run output; otherwise open the default one (newest run)
@@ -298,7 +288,8 @@ async def dashboard_wflow_init(request: Request, user=Depends(functions.basic_au
         fc = importlib.import_module("services.flow_connection")
         if fc.cache_busy(fc.wflow_dir(project, flow), constants.DASH_VIEW_DIR):
             return {"status": "unavailable", "message": f"Scenario '{flow}': data is being prepared by another tool, try again in a moment."}
-        data = await asyncio.to_thread(dext.wflow_init, project, flow, body.get("res"), bool(body.get("rebuild")))
+        editable = functions.can_edit_project(request, body.get("projectName"), user)
+        data = await asyncio.to_thread(dext.wflow_init, project, flow, body.get("res"), bool(body.get("rebuild")), editable)
         if data.get("error"): return {"status": "unavailable", "message": f"Scenario '{flow}': {data['error']}"}
         if requested and requested != flow: data["fallback_from"] = requested
         return {"status": "ok", **data}

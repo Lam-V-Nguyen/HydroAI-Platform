@@ -21,6 +21,7 @@ const obj = {
     dischargeLogText: $('discharge-log-text'), dischargeLogContainer: $('discharge-log-container'),
     dischargeTable: $('discharge-table'), sourceLocation: $('hyd-source-picker-btn'), 
     sourceLat: $('hyd-source-lat'), sourceLon: $('hyd-source-lon'), colorBar: $('custom-colorbar'),
+    sourceWaterTemp: $('hyd-source-water-temp'), sourceInitSalinity: $('hyd-source-salinity'),
     sourceMinDepth: $('hyd-source-min-depth'), sourceSnapBtn: $('hyd-source-snap-btn'),
     sourceDrawBtn: $('hyd-source-draw-btn'), sourceTopLeft: $('hyd-source-top-left'), 
     sourceBottomRight: $('hyd-source-bottom-right'), sourceDEM: $('hyd-source-terrain-download-btn'), 
@@ -46,7 +47,7 @@ let currentProject, nveLayer = null, nveSelected = false, picker = '', mapContai
     catchmentLayer = null, meteoFollowing = false, weatherFollowing = false, variables, gridLayer = null;
 // Source: catchment outlet (DEM) vs. point where the water enters the model (inside a grid cell)
 let gridCells = [], gridZShore = null, outletPoint = null, snapLayer = null;
-const METEO_KEY = 'meteo', WEATHER_KEY = 'weather';
+const METEO_KEY = 'meteo', WEATHER_KEY = 'weather', SOURCE_MAX_SNAP = 200;
 
 setupTabs(document); await getProject();
 const mapObj = await initMap('leaflet-map-hyd-preparation');
@@ -144,7 +145,8 @@ async function nveSourceManagement(){
             getSelectedLayer: () => nveLayer, 
             setSelectedLayer: (layer) => { nveLayer = layer; },
             getSelected: () => nveSelected, table: null, label: null, key: 'data-preparation', 
-            params: { stationID: obj.stationID, stationName: obj.stationName, basinArea: obj.basinArea }
+            params: { stationID: obj.stationID, stationName: obj.stationName, basinArea: obj.basinArea },
+            fitBounds: () => gridLayer ? gridLayer.getBounds() : null   // zoom to the grid if one is loaded
         }
         nveLayer = clearMap(nveLayer, mapObj);
         nveLayer = await pointPloter('nve', data.content.point, mapObj, contents);

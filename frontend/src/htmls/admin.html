@@ -23,7 +23,9 @@
       <input name="email" type="email" placeholder="e-mail" required>
       <input name="full_name" placeholder="full name">
       <input name="organisation" placeholder="organisation">
-      <select name="role"><option value="user">user</option><option value="viewer">viewer</option><option value="admin">admin</option></select>
+      <select name="role" title="New accounts start as viewer (read only); choose user only when the person must create, change or run models">
+        <option value="viewer" selected>viewer</option><option value="user">user</option><option value="admin">admin</option>
+      </select>
       <button class="btn small primary" type="submit">Send invitation</button>
     </form>
     <div class="auth-hint" id="mail-note" style="margin-top:6px"></div>

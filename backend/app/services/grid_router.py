@@ -2,7 +2,7 @@ import os, json, tempfile, threading
 from fastapi import UploadFile, File, APIRouter, Request, Depends, Form
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.concurrency import run_in_threadpool
-from services import functions, grid_functions
+from services import functions, grid_functions, constants
 from config import PROJECT_ROOT
 from shapely.geometry import Point, Polygon
 import numpy as np, geopandas as gpd
@@ -83,8 +83,7 @@ def export_depth(body: dict = Depends(functions.json_body)):
     try:
         data = body.get('depthData')
         depth = gpd.GeoDataFrame.from_features(
-            data['features'] if data['type'] == 'FeatureCollection' else [data], crs="EPSG:4326"
-        )
+            data['features'] if data['type'] == 'FeatureCollection' else [data], crs="EPSG:4326")
         depth['geometry'] = depth['geometry'].centroid
         depth['Latitude'], depth['Longitude'], depth['Depth'] = depth.geometry.y, depth.geometry.x, depth['value']
         depth = depth[['Latitude', 'Longitude', 'Depth', 'geometry']]
@@ -124,10 +123,8 @@ def vertex_refiner(body: dict = Depends(functions.json_body)):
         end_dis = boundary.project(Point(boundary_coords[end_point]))
         total_length = boundary.length
         if end_dis < start_dis:
-            distances = np.concatenate([
-                np.arange(start_dis, total_length, distance),
-                np.arange(0, end_dis, distance)
-            ])
+            distances = np.concatenate([np.arange(start_dis, total_length, distance),
+                np.arange(0, end_dis, distance)])
         else: distances = np.arange(start_dis, end_dis, distance)
         if len(distances) == 0:
             return JSONResponse({"status": "error", "message": "Distance too large for selected segment."})
@@ -250,8 +247,7 @@ def grid_quality_check(request: Request, body: dict = Depends(functions.json_bod
         depth = grid_functions.check_depth_values(depth_values)
         if not depth["has_depth"]:
             depth["hint"] = ("Please interpolate the depth for the grid nodes (Interpolate) before saving the grid. "
-                "Otherwise the HYD simulation cannot be run correctly."
-            )
+                "Otherwise the HYD simulation cannot be run correctly.")
         report['depth'] = depth
         return JSONResponse({'status': 'ok', 'content': report})
     except Exception as e: functions.error('/grid_quality_check', e)
@@ -278,8 +274,7 @@ async def check_grid_optimization(request: Request, user=Depends(functions.basic
         return JSONResponse({"status": "not_started", "progress": 0, "message": 'No optimization running.', "his": []})
     if info["status"] in ("finished", "stopped"):
         response = {"status": "finished", "progress": 100, "message": info["message"], 
-            "his": info["history"], "grid": info["grid"], "final_stats": info.get("final_stats")
-        }
+            "his": info["history"], "grid": info["grid"], "final_stats": info.get("final_stats")}
         processes.pop(process_key, None)
         return JSONResponse(response)
     if info["status"] == "failed":
@@ -310,10 +305,8 @@ async def start_grid_optimization(request: Request, user=Depends(functions.basic
             if local and local["status"] in ("running", "finalizing"):
                 return JSONResponse({"status": "error", "message": "A local optimization is running. Wait until it finishes."})
             if info and info["status"] == "running":               # already running: report progress
-                return JSONResponse({
-                    "status": info["status"], "progress": info["progress"],
-                    "message": info["message"], "his": info["history"]
-                })
+                return JSONResponse({"status": info["status"], "progress": info["progress"],
+                    "message": info["message"], "his": info["history"]})
             # validate BEFORE marking the process as running (an early return must not leave it "running")
             auto_mode, custom_mode = bool(body.get('autoMode')), bool(body.get('customMode'))
             if not (auto_mode or custom_mode):
@@ -341,16 +334,12 @@ async def start_grid_optimization(request: Request, user=Depends(functions.basic
                 return JSONResponse({"status": "error", "message": str(e)})
             polygon = GeometryList(x, y)
             modes = (['auto'] if auto_mode else []) + (['custom'] if custom_mode else [])
-            params = {
-                "level": level_range, "mode": modes,
+            params = {"level": level_range, "mode": modes,
                 "outer_iterations": [1, 10], "boundary_iterations": [1, 50],
-                "inner_iterations": [1, 50], "smoothing_factor": [0, 1]
-            }
+                "inner_iterations": [1, 50], "smoothing_factor": [0, 1]}
             # everything is valid: now mark it as running and start
-            processes[process_key] = {
-                "status": "running", "progress": 0.0, "history": [], "grid": None,
-                "message": 'Preparing data for optimization ...', "stop": False
-            }
+            processes[process_key] = {"status": "running", "progress": 0.0, "history": [], "grid": None,
+                "message": 'Preparing data for optimization ...', "stop": False}
             threading.Thread(target=grid_functions.run_grid_optimization, name=f"grid-opt:{process_key}", daemon=True,
                 args=(processes, process_key, iterations, polygon, params, project_cache, utm_crs_str)
             ).start()
@@ -469,9 +458,7 @@ def grid_interpolation_upload(projectName: str = Form(...), file: UploadFile = F
 def grid_interpolation(body: dict = Depends(functions.json_body)):
     try:
         data_point, data_grid = np.array(body.get('pointCollection')), body.get('grid')
-        grid = gpd.GeoDataFrame.from_features(
-            data_grid['features'] if data_grid['type'] == 'FeatureCollection' else [data_grid], crs="EPSG:4326"
-        )
+        grid = gpd.GeoDataFrame.from_features(data_grid['features'] if data_grid['type'] == 'FeatureCollection' else [data_grid], crs="EPSG:4326")
         points = pd.DataFrame(data_point, columns=['lat', 'lon', 'depth'])
         # Interpolation
         x_array = points['lon'].to_numpy(dtype=float)
@@ -498,8 +485,7 @@ def grid_saver(request: Request, body: dict = Depends(functions.json_body), user
         if not project_cache: 
             return JSONResponse({"status": "error", "message": "Project is not available in memory."}) 
         grid_uds = project_cache.get('grid_uds')
-        if grid_uds is None:
-            return JSONResponse({"status": "error", "message": "Grid is not available."})
+        if grid_uds is None: return JSONResponse({"status": "error", "message": "Grid is not available."})
         node_x = np.asarray(grid_uds['mesh2d_node_x'].values, dtype=float)
         node_y = np.asarray(grid_uds['mesh2d_node_y'].values, dtype=float)
         # Target = the grid nodes IN NODE ORDER (mesh2d_node_z[i] belongs to node i).
@@ -513,6 +499,9 @@ def grid_saver(request: Request, body: dict = Depends(functions.json_body), user
         z_array = points[depth_col].to_numpy(dtype=float)
         depth = functions.interpolation_Z(nodes, x_array, y_array, z_array, geo_type='point')
         depth, flipped = grid_functions.to_bed_level(depth)   # positive depths -> negative bed levels
+        try: min_depth = float(body.get('minDepth', constants.GRID_MIN_DEPTH))
+        except (TypeError, ValueError): min_depth = constants.GRID_MIN_DEPTH
+        depth, n_shallow = grid_functions.apply_min_depth(depth, max(min_depth, 0.0))
         grid_uds['mesh2d_node_z'] = (("mesh2d_nNodes",), da.from_array(depth))
         with tempfile.NamedTemporaryFile(suffix='_net.nc', delete=False) as temp_file:
             temp_path = temp_file.name
@@ -525,9 +514,7 @@ def grid_saver(request: Request, body: dict = Depends(functions.json_body), user
             finally:
                 if os.path.exists(temp_path): os.remove(temp_path)
         return StreamingResponse(file_iterator(), media_type="application/x-netcdf",
-            headers={"X-Depth-Flipped": "1" if flipped else "0"}
-        )
+            headers={"X-Depth-Flipped": "1" if flipped else "0", "X-Min-Depth-Nodes": str(n_shallow)})
     except Exception as e:
-        if temp_path and os.path.exists(temp_path):
-            os.remove(temp_path)
+        if temp_path and os.path.exists(temp_path): os.remove(temp_path)
         functions.error('/grid_saver', e)

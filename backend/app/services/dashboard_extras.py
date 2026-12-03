@@ -138,12 +138,14 @@ def _file_to_ui_layer(layer, n_layers: int) -> str:
     try: return str(min(max(n_layers - 1 - int(s), 0), max(n_layers - 1, 0)))
     except ValueError: return "mean"
 
-def movement_init(project: str, res=None, layer: Optional[str] = None, rebuild: bool = False) -> dict[str, Any]:
+def movement_init(project: str, res=None, layer: Optional[str] = None, rebuild: bool = False, editable: bool = True) -> dict[str, Any]:
+    """editable=False (viewer account, 'view' share, sample project for non-admins): the cache in the OWNER's project
+    is used as it is - res / layer / rebuild are ignored; only a missing cache is built once with the defaults."""
     mf, err = _lazy("movement_functions")
     if mf is None: return {"error": err}
-    f = _movement_files(project)
-    os.makedirs(f["dir"], exist_ok=True)
+    f = _movement_files(project); os.makedirs(f["dir"], exist_ok=True)
     current = _read_json(f["meta"]) if all(os.path.exists(f[k]) for k in ("meta", "frames", "mask")) else None
+    if not editable: res, layer, rebuild = None, None, False
     explicit = res not in (None, "") or layer not in (None, "")
     src = _hyd_movement_source(project)
     n_layers = int(src.get("n_layers") or 1)
@@ -166,7 +168,8 @@ def movement_init(project: str, res=None, layer: Optional[str] = None, rebuild: 
     meta = {k: m.get(k) for k in keys}
     meta["layer"] = _file_to_ui_layer(meta.get("layer"), n_layers)
     return {"meta": meta, "frame_count": T, "rebuilt": bool(reason), "reason": reason,
-        "n_layers": n_layers, "can_rebuild": bool(src.get("ok")), "layers": hyd_layer_labels(project)}
+        "n_layers": n_layers, "can_rebuild": bool(src.get("ok")) and editable, "read_only": not editable,
+        "layers": hyd_layer_labels(project)}
 
 # Wflow
 def wflow_status(project: str) -> dict[str, Any]:
@@ -217,10 +220,19 @@ def _parse_res(res) -> Optional[float]:
     except (TypeError, ValueError): return None
     return v if v > 0 else None
 
+def _cached_wflow_res(fc, model: str, view_dir: str = constants.DASH_VIEW_DIR) -> Optional[float]:
+    """Resolution (m) of the existing viewer cache, None = auto / no cache. Read-only users rebuild with it."""
+    try:
+        with open(os.path.join(fc.model_paths(model, view_dir)["cache"], "meta.json"), encoding="utf-8") as f:
+            grid = json.load(f).get("grid") or {}
+        return None if grid.get("res_auto") else _parse_res(grid.get("res_m"))
+    except Exception: return None
+
 def _build_wflow_cache(fc, model: str, res: Optional[float]) -> None:
     fc.build_cache(model, res, view_dir=constants.DASH_VIEW_DIR)
 
-def wflow_init(project: str, flow: str, res=None, rebuild: bool = False) -> dict[str, Any]:
+def wflow_init(project: str, flow: str, res=None, rebuild: bool = False, editable: bool = True) -> dict[str, Any]:
+    """editable=False: use the owner's viewer cache as it is (res / rebuild ignored); build it only when missing."""
     fc, err = _lazy("flow_connection")
     if fc is None: return {"error": err}
     model = fc.wflow_dir(project, flow); lock = _wflow_lock(model)
@@ -229,7 +241,10 @@ def wflow_init(project: str, flow: str, res=None, rebuild: bool = False) -> dict
     try:
         try:
             res = _parse_res(res)
-            reason = "Rebuild requested" if rebuild else fc.needs_rebuild(model, res, constants.DASH_VIEW_DIR)
+            if not editable: # No resolution check (res=None): only a missing / outdated cache is (re)built, with the owner's resolution
+                rebuild, res = False, _cached_wflow_res(fc, model)
+                reason = fc.needs_rebuild(model, None, constants.DASH_VIEW_DIR)
+            else: reason = "Rebuild requested" if rebuild else fc.needs_rebuild(model, res, constants.DASH_VIEW_DIR)
         except FileNotFoundError as e: return {"error": str(e)}
         if reason:
             _WFLOW_META.pop(model, None)
@@ -251,8 +266,8 @@ def wflow_init(project: str, flow: str, res=None, rebuild: bool = False) -> dict
         "scenarios": [s_["name"] for s_ in status.get("scenarios", []) if s_["has_output"]],
         "velocity": ({k: vel.get(k) for k in ("n", "dtype", "speed_max", "speed_p50", "direction")}
             if (vel := meta.get("velocity")) else None),
-        "version": meta.get("version"), "rebuilt": bool(reason), "reason": reason
-    }
+        "version": meta.get("version"), "rebuilt": bool(reason), "reason": reason,
+        "can_rebuild": editable, "read_only": not editable}
 
 def wflow_stat(project: str, flow: str, var: str, stat: str, threshold=None):
     """ Summarise for each cell during the period: max | mean | sum | tmax (peak time) | above."""

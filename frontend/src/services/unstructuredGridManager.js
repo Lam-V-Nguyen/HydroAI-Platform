@@ -21,7 +21,7 @@ const obj = {
     moveCheckbox: $("move-checkbox"), deleteCheckbox: $("delete-checkbox"),
     scaleSelector: $("scale-factor"), scaleFactor: $("custom-scale-factor"),
     orthoCheckbox: $("orthogonality-checkbox"), createGrid: $("generate-grid"),
-    chartDiv: $("myChart-grid"), saveGrid: $("save-grid"), 
+    chartDiv: $("myChart-grid"), saveGrid: $("save-grid"), gridMinDepth: $("grid-min-depth"), 
     interpolateDelete: $("interpolate-grid-delete"), interpolateHide: $("interpolate-grid-hide"),
     interpolateGrid: $("interpolate-grid"), interpolateMapBtn: $("interpolate-grid-pick-btn"),
     interpolateCSVBtn: $("interpolate-grid-csv-btn"), interpolateFile: $("interpolate-grid-csv"),
@@ -855,6 +855,8 @@ function unGridManager() {
     });
     obj.saveGrid.addEventListener('click', async () => {
         if (interpolatedPointLayer === null) { alert("No interpolated grid found. Please interpolate grid first."); return; }
+        const minDepth = parseFloat(obj.gridMinDepth.value);
+        if (!Number.isFinite(minDepth) || minDepth < 0) { alert("Min. depth must be a number ≥ 0 (0 = off)."); return; }
         if (!window.showSaveFilePicker) {
             alert("Your browser does not support choosing a save location.\nPlease use a recent version of Chrome or Edge.");
             return;
@@ -870,7 +872,7 @@ function unGridManager() {
         try {
             const response = await fetch('/grid_saver', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ projectName: currentProject, gridPoints: interpolatedPointLayer.toGeoJSON() })
+                body: JSON.stringify({ projectName: currentProject, gridPoints: interpolatedPointLayer.toGeoJSON(), minDepth })
             });
             const type = response.headers.get('content-type') || '';
             if (!response.ok || type.includes('application/json')) {
@@ -879,7 +881,10 @@ function unGridManager() {
             }
             const writable = await fileHandle.createWritable();
             await writable.write(await response.blob()); await writable.close();
-            alert('Grid saved successfully.');
+            const nShallow = parseInt(response.headers.get('X-Min-Depth-Nodes') || '0', 10);
+            alert('Grid saved successfully.' + (nShallow > 0
+                ? `\n${nShallow} node(s) shallower than ${minDepth} m were set to ${minDepth} m depth.` : '')
+            );
         } catch (error) { alert(error.message); }
         finally { signalSender('hideOverlay'); }
     });

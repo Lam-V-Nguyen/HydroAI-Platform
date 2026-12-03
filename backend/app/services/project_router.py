@@ -19,8 +19,7 @@ async def auth_check(request: Request, user=Depends(functions.basic_auth)):
         try: functions.project_definer(body['projectName'], user); project_exists = True
         except HTTPException: project_exists = False
     return {"user": user, "output": output, "role": u.role if u else None,
-        "full_name": u.full_name if u else "", "is_admin": bool(u and u.is_admin), "project_exists": project_exists
-    }
+        "full_name": u.full_name if u else "", "is_admin": bool(u and u.is_admin), "project_exists": project_exists}
 
 @router.post("/get_timezone")
 def get_timezone(body=Depends(functions.json_body)):
@@ -216,10 +215,8 @@ async def setup_database(request: Request, user=Depends(functions.basic_auth)):
                     project_cache['grid'] = functions.unstructuredGridCreator(hyd_map)
                 # Load or init config
                 config_path, obs, waq_model = os.path.normpath(functions.user_config_path(project_name)), {}, ''
-                config = {
-                    "hyd": {}, "waq": {}, "meta": {"hyd_scanned": False, "waq_scanned": False},
-                    "model_type": '', "model_name": '', 'gis_layers': []
-                }
+                config = {"hyd": {}, "waq": {}, "meta": {"hyd_scanned": False, "waq_scanned": False},
+                    "model_type": '', "model_name": '', 'gis_layers': []}
                 if os.path.exists(config_path) and os.path.getsize(config_path) > 0:
                     print('Config already exists. Loading...')
                     config = json.loads(open(config_path, "r", encoding=functions.encoding_detect(config_path)).read())
@@ -319,14 +316,12 @@ async def setup_database(request: Request, user=Depends(functions.basic_auth)):
                 for k, v in config.items():
                     if k not in ("hyd", "waq", "meta"): result[k] = v
                 # Serialize grid & layer_reverse to JSON-safe formats
-                redis_mapping = {
-                    "hyd_his_path": params[0], "hyd_map_path": params[1], "waq_his_path": params[2], "waq_map_path": params[3],
+                redis_mapping = {"hyd_his_path": params[0], "hyd_map_path": params[1], "waq_his_path": params[2], "waq_map_path": params[3],
                     "layer_reverse_hyd": msgpack.packb(layer_reverse_hyd, use_bin_type=True),
                     "layer_reverse_waq": msgpack.packb(layer_reverse_waq_depth, use_bin_type=True),
                     "config": msgpack.packb(result, use_bin_type=True), "waq_model": waq_model,
                     "waq_obs": msgpack.packb(obs, use_bin_type=True), 
-                    'gis_layers': msgpack.packb(config['gis_layers'], use_bin_type=True)
-                }
+                    'gis_layers': msgpack.packb(config['gis_layers'], use_bin_type=True)}
                 return ('ok', ck, redis_mapping, result)
             res = await run_in_threadpool(_prepare)
             if not (isinstance(res, tuple) and res and res[0] == 'ok'): return res      # an error response
@@ -366,10 +361,8 @@ def get_config_files(user=Depends(functions.basic_auth), body=Depends(functions.
     except:
         ref = sample; traceback.print_exc()
         # Store warning for frontend
-        warning = (
-            f"Project '{original_project}' does not contain enough HYD configuration files." + 
-            f"\nPlease rerun the simulation and try again.\nUsing the sample project."
-        )
+        warning = (f"Project '{original_project}' does not contain enough HYD configuration files." + 
+            f"\nPlease rerun the simulation and try again.\nUsing the sample project.")
         try: result = read(ref)
         except Exception: functions.error('/get_config_files', f"Could not load project '{original_project}' or fallback project 'demo'.")
     if warning: result["status"], result["message"] = "warning", warning

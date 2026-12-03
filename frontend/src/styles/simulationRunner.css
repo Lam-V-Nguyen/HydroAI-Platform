@@ -30,6 +30,10 @@ button {
   transition: background-color 0.3s; white-space: nowrap;
 }
 button:hover { background-color: #065baf; }
+button.stop-button { background-color: #c62828; }          /* running simulation: "Stop Simulation" */
+button.stop-button:hover { background-color: #e53935; }
+button:disabled { opacity: 0.6; cursor: wait; }
+
 .progress-container {
   display: flex; flex-direction: column; align-items: center; width: 100%;
 }

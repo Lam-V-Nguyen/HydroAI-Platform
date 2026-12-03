@@ -17,17 +17,15 @@ def get_scenario(body: dict = Depends(functions.json_body), user=Depends(functio
         project_dir = os.path.normpath(os.path.join(PROJECT_ROOT, project_name))
         in_dir = os.path.normpath(os.path.join(project_dir, "input"))
         mdu_path = os.path.normpath(os.path.join(in_dir, "FlowFM.mdu"))
-        default_data = {
-            "avgLat": "", "avgLon": "", "gridPath": "", "nLayers": "10", "startDate": "", "stopDate": "",
+        default_data = {"avgLat": "", "avgLon": "", "gridPath": "", "nLayers": "10", "startDate": "", "stopDate": "",
             "obsPointTable": [], "crossSectionTable": [], "boundaryTable": [], "weatherPath": [],
-            "userTimestepDate": "0", "userTimestepTime": "12:00:00", "nodalTimestepDate": "0", 
-            "nodalTimestepTime": "12:00:00", "wqIntervalDate": "0", "wqIntervalTime": "06:00:00", 
+            "userTimestepDate": "0", "userTimestepTime": "00:10:00", "nodalTimestepDate": "0", 
+            "nodalTimestepTime": "00:10:00", "wqIntervalDate": "0", "wqIntervalTime": "06:00:00",
             "wqStart": "", "wqStop": "", "hisIntervalDate": "0", "hisIntervalTime": "06:00:00", 
             "hisStart": "", "hisStop": "", "mapIntervalDate": "0", "mapIntervalTime": "06:00:00", 
             "mapStart": "", "mapStop": "", "statisticDate": "1", "statisticTime": "00:00:00", 
             "timingDate": "1", "timingTime": "00:00:00", "initWaterLevel": "0.0", "initSalinity": "0.02", 
-            "initTemperature": "3.0", "weatherName": "", "meteoName": "", "weatherType": "", "meteoPath": []
-        }
+            "initTemperature": "3.0", "weatherName": "", "meteoName": "", "weatherType": "", "meteoPath": []}
         if os.path.exists(mdu_path):
             ref_date: datetime | None = None
             start_sim: datetime | None = None
@@ -333,10 +331,8 @@ def update_boundary(user=Depends(functions.basic_auth), body: dict = Depends(fun
         if boundary_type == 'Contaminant': unit = '-'; quantity = 'tracerbndContaminant'
         else: unit = 'm'; quantity = 'waterlevelbnd'
         # Parse date
-        config = {
-            'sub_boundary': subBoundaryName, 'boundary_type': quantity, 
-            'unit': unit, 'ref_date': '1970-01-01 00:00:00'
-        }
+        config = {'sub_boundary': subBoundaryName, 'boundary_type': quantity, 
+            'unit': unit, 'ref_date': '1970-01-01 00:00:00'}
         temp_file = os.path.normpath(os.path.join(SOURCE_BACKEND, 'templates', 'hyd', 'BC.bc'))
         temp, bc = [], [boundary_name]
         for row in data_sub:
@@ -360,14 +356,10 @@ def update_boundary(user=Depends(functions.basic_auth), body: dict = Depends(fun
             else: parts.append(file_content)
             with open(ext_path, 'w', encoding=functions.encoding_detect(ext_path)) as file:
                 joined_parts = '\n\n'.join(parts)
-                file.write(f"\n{joined_parts}\n")
-                file.flush()
-                os.fsync(file.fileno())
+                file.write(f"\n{joined_parts}\n"); file.flush(); os.fsync(file.fileno())
         else:   
             with open(ext_path, 'w', encoding=functions.encoding_detect(ext_path)) as file:
-                file.write(f"\n{file_content}\n")
-                file.flush()
-                os.fsync(file.fileno())
+                file.write(f"\n{file_content}\n"); file.flush(); os.fsync(file.fileno())
         # Write boundary file (*.pli)
         boundary_file = os.path.normpath(os.path.join(path, f"{boundary_name}.pli"))
         bc.append(f'    {len(data_boundary)}    2')
@@ -375,9 +367,7 @@ def update_boundary(user=Depends(functions.basic_auth), body: dict = Depends(fun
             temp = f'{row[2]}    {row[1]}    {row[0]}'
             bc.append(temp)
         with open(boundary_file, 'w', encoding=functions.encoding_detect(boundary_file)) as file:
-            file.write('\n'.join(bc))
-            file.flush()
-            os.fsync(file.fileno())
+            file.write('\n'.join(bc)); file.flush(); os.fsync(file.fileno())
         # Write boundary conditions file
         file_path = os.path.normpath(os.path.join(path, f"{boundary_type}.bc"))
         update_content = functions.fileWriter(temp_file, config)
@@ -391,16 +381,12 @@ def update_boundary(user=Depends(functions.basic_auth), body: dict = Depends(fun
                 parts[index] = update_content
             else: parts.append(update_content)                
             with open(file_path, 'w', encoding=functions.encoding_detect(file_path)) as file:
-                joined_parts = '\n\n'.join(parts)
-                file.write(joined_parts)
-                file.flush()
-                os.fsync(file.fileno())
+                joined_parts = '\n\n'.join(parts); file.write(joined_parts)
+                file.flush(); os.fsync(file.fileno())
         else:
             file_content = functions.fileWriter(temp_file, config)
             with open(file_path, 'w', encoding=functions.encoding_detect(file_path)) as file:
-                file.write(file_content + '\n')
-                file.flush()
-                os.fsync(file.fileno())
+                file.write(file_content + '\n'); file.flush(); os.fsync(file.fileno())
         return JSONResponse({"status": 'ok', "message": f"Saved successfully: 'Sub-boundary: {subBoundaryName} - Type: {boundary_type}'."})
     except Exception as e: functions.error('/update_boundary', e)
 
