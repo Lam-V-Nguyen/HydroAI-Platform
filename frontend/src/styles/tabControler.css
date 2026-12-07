@@ -100,7 +100,7 @@
   display: table; width: 100%; table-layout: fixed;
 }
 .attributes-table tbody {
-  display: block; max-height: 200px; overflow-y: auto; width: 100%;
+  display: block; max-height: 250px; overflow-y: auto; width: 100%;
 }
 .attributes-table tr { display: table; width: 100%; table-layout: fixed; }
 .attributes-table th, .attributes-table td {

@@ -96,6 +96,9 @@ export async function saveProject(elements, timeZone) {
     // Get cross sections
     const crossSections = getDataFromTable(crossSectionTable, true);
     const crossName = crossSectionName.value.trim();
+    if (crossSections.rows.length > 0 && crossName === '') {   // before: the cross-sections were silently left out
+        alert('Please enter a name for the cross-section(s) (tab Observations > Cross-Section > Name).'); return;
+    }
     if (crossSections.rows.length > 0 && crossName !== '') {
         // Write cross sections
         const crossFileName = `${crossName}_crs.pli`;

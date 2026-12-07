@@ -1,4 +1,4 @@
-datetime,precip_mm,temp_C,shortwave_Wm2,tisr_Wm2,wind_mps,pressure
+Time,precip_mm,temp_C,shortwave_Wm2,toa_Wm2,wind_mps,pressure
 2025-01-01 00:00:00,2.447,5.172,0.0,320.125,7.62,1009.946
 2025-01-01 01:00:00,2.383,5.172,129.41,384.656,7.993,987.605
 2025-01-01 02:00:00,3.192,5.172,250.0,384.239,8.049,997.114

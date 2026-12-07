@@ -55,7 +55,6 @@ class SecurityMiddleware:
                 return await JSONResponse({"status": "error", "message": "Not authenticated"},
                     status_code=401)(scope, receive, send)
         t0 = time.perf_counter()
-
         async def send_wrapper(message):
             if message["type"] == "http.response.start":
                 h = MutableHeaders(scope=message)
@@ -69,7 +68,6 @@ class SecurityMiddleware:
                 elif path.startswith(("/src_frontend/", "/src_backend/")) or path.endswith(".html") or path in ("/", "/dashboard"):
                     h.setdefault("Cache-Control", "no-cache")
             await send(message)
-
         await self.app(scope, receive, send_wrapper)
         dt = (time.perf_counter() - t0) * 1000
         if dt > 5000: log.info("Slow request %s %s: %.0f ms", method, path, dt)
@@ -78,15 +76,14 @@ def install(app: FastAPI):
     app.add_middleware(SecurityMiddleware)
 
     @app.exception_handler(AppError)
-    async def _app_error(exc: AppError):
+    async def _app_error(request: Request, exc: AppError):
         return JSONResponse({"status": "error", "message": exc.message, "error_id": exc.error_id}, status_code=exc.code)
 
     @app.exception_handler(StarletteHTTPException)
-    async def _http_error(exc: StarletteHTTPException):
+    async def _http_error(request: Request, exc: StarletteHTTPException):
         # Same shape as other errors ({"status": "error", "message"}) + "detail" for older code
         return JSONResponse({"status": "error", "message": exc.detail, "detail": exc.detail},
-            status_code=exc.status_code, headers=getattr(exc, "headers", None)
-        )
+            status_code=exc.status_code, headers=getattr(exc, "headers", None))
 
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception):

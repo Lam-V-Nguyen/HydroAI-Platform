@@ -22,6 +22,7 @@ const obj = {
     dischargeTable: $('discharge-table'), sourceLocation: $('hyd-source-picker-btn'), 
     sourceLat: $('hyd-source-lat'), sourceLon: $('hyd-source-lon'), colorBar: $('custom-colorbar'),
     sourceWaterTemp: $('hyd-source-water-temp'), sourceInitSalinity: $('hyd-source-salinity'),
+    sourceFixedTemp: $('hyd-source-fixed-temp'), sourceFixedTempContainer: $('hyd-source-fixed-temp-container'),
     sourceMinDepth: $('hyd-source-min-depth'), sourceSnapBtn: $('hyd-source-snap-btn'),
     sourceDrawBtn: $('hyd-source-draw-btn'), sourceTopLeft: $('hyd-source-top-left'), 
     sourceBottomRight: $('hyd-source-bottom-right'), sourceDEM: $('hyd-source-terrain-download-btn'), 
@@ -110,7 +111,18 @@ function gridManagement() {
     });
 }
 
+// Water temperature of the inflow: computed (NVE / air temperature) when checked, otherwise one constant value
+function fixedWaterTemp() {
+    const v = obj.sourceFixedTemp.value.trim();
+    return (v === '' || isNaN(Number(v))) ? null : Number(v);
+}
+function toggleFixedWaterTemp() {
+    obj.sourceFixedTempContainer.style.display = obj.sourceWaterTemp.checked ? 'none' : 'flex';
+}
+
 async function nveSourceManagement(){
+    toggleFixedWaterTemp();
+    obj.sourceWaterTemp.addEventListener('change', toggleFixedWaterTemp);
     await loadClient('nve', obj.sourceAPIKey);
     const now = new Date(); now.setHours(0, 0, 0, 0);
     const start = new Date(now); start.setDate(start.getDate() - 20);
@@ -158,6 +170,9 @@ async function nveSourceManagement(){
         if (stationID === '') { alert('Please select a station from NVE first.'); return; }
         const start = obj.sourceStart.value, end = obj.sourceEnd.value;
         if (start === '' || end === '') { alert('Please select start/end date(s).'); return; }
+        if (!obj.sourceWaterTemp.checked && fixedWaterTemp() === null) {
+            alert('Please enter the inflow water temperature (°C).'); return;
+        }
         obj.dischargeLogContainer.style.display = 'block'; obj.dischargeLogText.value = '';
         obj.dischargeTable.style.display = 'none';
         try {
@@ -181,7 +196,16 @@ async function nveSourceManagement(){
                 if (csv.status === 'error') { 
                     alert(csv.message); deleteTable(obj.dischargeTable); return; 
                 }
-                addDataToTable(obj.dischargeTable, csv.columns, csv.content);
+                let columns = csv.columns, rows = csv.content;
+                if (!obj.sourceWaterTemp.checked) {       // not computed: the fixed value for every time step
+                    const fixed = fixedWaterTemp().toFixed(2);
+                    const wIdx = columns.findIndex(c => String(c).startsWith('Inflow Water Temperature'));
+                    if (wIdx < 0) {
+                        columns = [...columns, 'Inflow Water Temperature (°C)'];
+                        rows = rows.map(r => [...r, fixed]);
+                    } else rows = rows.map(r => r.map((v, i) => i === wIdx ? fixed : v));
+                }
+                addDataToTable(obj.dischargeTable, columns, rows);
                 obj.dischargeLogContainer.style.display = 'none'; 
                 obj.dischargeTable.style.display = 'table';
             }, logFile);
@@ -282,11 +306,13 @@ async function sourceManagement() {
         if (basinArea === '') { alert('Please define basin station from NVE dataset.'); return; }
         const initSalinity = obj.sourceInitSalinity.value;
         if (initSalinity === '') { alert('Please define initial salinity.'); return; }
-        // Water temperature column of the discharge table (downloaded next to the discharge)
-        const tIdx = dischargeData.columns.findIndex(c => c.startsWith('Water Temperature'));
+        // Water temperature: column of the discharge table (computed) or the fixed value (checkbox not checked)
+        const tIdx = dischargeData.columns.findIndex(c => c.startsWith('Inflow Water Temperature'));
+        const fixed = obj.sourceWaterTemp.checked ? null : fixedWaterTemp();
+        if (!obj.sourceWaterTemp.checked && fixed === null) { alert('Please enter the inflow water temperature (°C).'); return; }
         if (obj.sourceWaterTemp.checked && tIdx < 0) {
-            alert('No water temperature in the discharge table.' +
-                '\nPlease download the discharge again with the option "Water Temperature" checked.'
+            alert('No inflow water temperature in the discharge table.' +
+                '\nPlease download the discharge again with the option "Inflow Water Temperature" checked.'
             ); return;
         }
         try {
@@ -294,7 +320,7 @@ async function sourceManagement() {
             let missing = 0;
             dischargeData.rows.forEach(row => {
                 const discharge = Number(row[1]) * Number(subArea) / Number(basinArea);
-                const raw = obj.sourceWaterTemp.checked ? row[tIdx] : '';
+                const raw = obj.sourceWaterTemp.checked ? row[tIdx] : fixed;
                 const temp = (
                     raw === undefined || raw === null || raw === '' || 
                     raw === 'null' || isNaN(Number(raw))) ? '' : Number(raw).toFixed(2)
@@ -304,7 +330,7 @@ async function sourceManagement() {
                 addRowToTable(obj.sourceTable, values, true);
             });
             if (missing > 0) alert(
-                `${missing} row(s) have no water temperature. Please fill the column "Water Temperature (°C)" before saving.`
+                `${missing} row(s) have no inflow water temperature. Please fill the column "Inflow Water Temperature (°C)" before saving.`
             );
         } catch (error) { 
             alert(`Computing subbasin failed: ${error.message}`);

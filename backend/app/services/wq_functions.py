@@ -175,8 +175,27 @@ def poiInspector(ptr_path: str, n_vertical: int) -> dict:
     poi = raw.reshape(-1, 4); noq = poi.shape[0]; min_ptr = int(poi[:, :2].min())
     return {'noq': noq, 'exchange_x': noq - int(n_vertical), 'n_boundaries': -min_ptr if min_ptr < 0 else 0}
 
+# HYD output each WAQ model reads (Temp / Salinity as segment functions). D-Flow FM writes these files only when
+# Temperature > 0 / Salinity = 1 in the MDU of the HYD scenario.
+WAQ_HYD_REQUIREMENTS = {'simple-oxygen': [('tem_path', 'temperature', 'Temperature > 0')],
+    'oxygen-bod-water': [('sal_path', 'salinity', 'Salinity = 1'), ('tem_path', 'temperature', 'Temperature > 0')],
+    'coliform': [('tem_path', 'temperature', 'Temperature > 0')]}
+
+def missing_hyd_inputs(parameters: dict, key: str) -> str:
+    """Message for the HYD outputs the WAQ model needs but the HYD scenario did not write ('' when all exist)."""
+    missing = []
+    for path_key, name, switch in WAQ_HYD_REQUIREMENTS.get(key, []):
+        path = str(parameters.get(path_key) or '')
+        if not path or os.path.basename(path).strip("'").lower() in ('', 'none') or not os.path.isfile(path):
+            missing.append(f"- {name} ({os.path.basename(path) or 'no file'}): run the HYD scenario with {switch}")
+    if not missing: return ''
+    return ("The HYD scenario has no output that this WAQ model needs:\n" + "\n".join(missing) +
+        "\n(Tab HYD > Other Parameters > Processes, then run the HYD simulation again.)")
+
 def wqPreparation(parameters:dict, key:str, output_folder:str, includes_folder:str) -> tuple[str | None, str]:
     try:
+        missing = missing_hyd_inputs(parameters, key)
+        if missing: return None, missing
         sample_path = os.path.normpath(os.path.join(SOURCE_BACKEND, 'templates', 'waq'))
         params_INP, params_INC = {}, {}
         model_type: dict[str, Any] = {"model_type": key}
@@ -394,7 +413,7 @@ def wqPreparation(parameters:dict, key:str, output_folder:str, includes_folder:s
                 params_INC['B1_sublist'] = f.read()
             # Prepare for the config file B7_processes
             params_INC['B7_processes'], processes = [], ['Compos', 'Sed_IM1', 'S12TraIM1', 'S1_Comp', 'Sed_Cd', 'S12TraCd', 'CalTau', 'DynDepth',
-                                                         'Res_DM', 'PartWK_Cd', 'PartS1_Cd', 'Veloc', 'Chezy', 'TotDepth']
+                'Res_DM', 'PartWK_Cd', 'PartS1_Cd', 'Veloc', 'Chezy', 'TotDepth']
             for item in processes:
                 params_INC['B7_processes'].append(f"CONSTANTS 'ACTIVE_{item}' DATA 0")
             # Prepare for the config file B7_constants
@@ -424,14 +443,14 @@ def wqPreparation(parameters:dict, key:str, output_folder:str, includes_folder:s
             params_INC['B7_constants'], constants = [], ['UMAX', 'ALFA', 'IOPT', 'PIOPT', 'ACA', 'KLOSS', 'KMIN', 'KNIT', 'KDEN',
                 'KP', 'KN', 'EPS0', 'EPSALG', 'THGA', 'THMIN', 'THNIT', 'THDEN', 'VSO', 'ANC', 'APC', 'ISOM', 'L', 'T', 'NFLUX', 'PFLUX']
             values = ['1', '0.02', '40', '1', '30', '0.1', '0.1', '0.2', '0.05', '0.005', '0.01', '2', '0.016', '1.04', '1.04', '1.06', '1.06',
-                      '1', '0.176', '0.024', '100', '12', '20', '0', '0']
+                '1', '0.176', '0.024', '100', '12', '20', '0', '0']
             for i in range(len(constants)):
                 params_INC['B7_constants'].append(f"CONSTANTS '{constants[i]}' DATA {values[i]}")
             # Prepare for the config file B7_segfunctions
             params_INC['B7_segfunctions'] = ''
             # Prepare for the config file B9
             pr = ['Z', 'Q', 'As', 'dt', 'dx', 'V', 'Wf', 'Wd', 'FT', 'FN', 'IOMAX', 'CHLA', 'ETOT', 'H1', 'fl2', 'f', 'ALFA1', 'GA',
-                  'KMINT', 'KNITT', 'KDENT', 'KJN', 'NTOT', 'PTOT']
+                'KMINT', 'KNITT', 'KDENT', 'KJN', 'NTOT', 'PTOT']
             temp = ["2 ; perform default output and extra parameters listed below", f"{len(pr)} ; number of parameters listed"]
             params_INC['B9_Hisvar'], params_INC['B9_Mapvar'] = temp.copy(), temp.copy()
             for item in pr:
@@ -467,7 +486,7 @@ def wqPreparation(parameters:dict, key:str, output_folder:str, includes_folder:s
                 params_INC['B1_sublist'] = f.read()
             # Prepare for the config file B7_processes
             params_INC['B7_processes'], processes = [], ['Compos', 'Sed_IM1', 'S12TraIM1', 'S1_Comp', 'Sed_IM2',
-                    'S12TraIM2', 'Sed_IM3', 'S12TraIM3', 'CalTau', 'DynDepth', 'Res_DM', 'Veloc', 'Chezy', 'TotDepth']
+                'S12TraIM2', 'Sed_IM3', 'S12TraIM3', 'CalTau', 'DynDepth', 'Res_DM', 'Veloc', 'Chezy', 'TotDepth']
             for item in processes:
                 params_INC['B7_processes'].append(f"CONSTANTS 'ACTIVE_{item}' DATA 0")
             # Prepare for the config file B7_constants

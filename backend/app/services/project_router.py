@@ -150,7 +150,8 @@ def select_project(request: Request, body: dict = Depends(functions.json_body), 
             data = sorted(project)
         elif key == 'getLakes':
             project_cache = request.app.state.project_cache.setdefault(project_name, {})
-            lake_path, _ = grid_functions.lake_generation(project_cache)
+            try: lake_path, _ = grid_functions.lake_generation(project_cache)
+            except grid_functions.GridError as e: return JSONResponse({"status": 'error', "message": str(e)})
             with open(lake_path, 'r', encoding='utf-8') as f: lakes = json.load(f)
             data = sorted(lakes.keys())
         return JSONResponse({"content": data})

@@ -81,8 +81,7 @@ def retrieve(client, dataset, request, target, logger, processes, process_key,
             if logger: logger.info(msg)
             last_log = now
         set_status(processes, process_key, "running", msg)
-    if "error" in result:
-        raise result["error"]
+    if "error" in result: raise result["error"]
     if not os.path.exists(target) or os.path.getsize(target) == 0:
         raise ERA5Error(f"CDS returned an empty file: {os.path.basename(target)}")
 
@@ -90,9 +89,7 @@ def var_detector(input_var:list, logger=None):
     selected = list(dict.fromkeys(input_var or []))
     unknown = [v for v in selected if v not in constants.VARIABLES and v not in constants.DERIVED]
     if unknown and logger: logger.warning(f"Ignoring unknown variables: {unknown}")
-    cds_vars = {
-        v: constants.VARIABLES[v] for v in selected if v in constants.VARIABLES and v not in constants.DERIVED
-    }
+    cds_vars = {v: constants.VARIABLES[v] for v in selected if v in constants.VARIABLES and v not in constants.DERIVED}
     if not cds_vars: return [], False, {}
     wants_wind = any(v in constants.DERIVED for v in selected)
     wants_wind = True if wants_wind else False
@@ -121,10 +118,8 @@ def elevation_detector(wanted:list[str], lat:float, lon:float, elevation:float |
     if auto_elevation:
         h_site = get_site_elevation_kartverket(lat, lon)
         if logger:
-            logger.info(
-                f"Site elevation (Kartverket DTM): {h_site:.1f} m" if h_site is not None
-                else "Site elevation not available (outside Norway?) -> no elevation correction."
-            )
+            logger.info(f"Site elevation (Kartverket DTM): {h_site:.1f} m" if h_site is not None
+                else "Site elevation not available (outside Norway?) -> no elevation correction.")
         return h_site
     return None
 
@@ -480,10 +475,8 @@ def wind_job(directory, logger, workdir, csv_path, **kwargs):
     logger.info(f"Source: {label} | location lat={la}, lon={lo}")
     logger.info(f"Local: {start} -> {end} ({time_zone}) | UTC: {hours[0]} -> {hours[-1]} ({len(hours)} hours)")
     logger.info("=" * 70)
-    if source == "open-meteo":
-        out = _meteo_wind(directory, source, la, lo, hours, processes, process_key, logger)
-    elif source == "nve-gts":
-        out = _nve_gts_wind(la, lo, start_utc, end_utc, processes, process_key, logger)
+    if source == "open-meteo": out = _meteo_wind(directory, source, la, lo, hours, processes, process_key, logger)
+    elif source == "nve-gts": out = _nve_gts_wind(la, lo, start_utc, end_utc, processes, process_key, logger)
     elif source == "era5":
         cds_key = (api_key or os.getenv("CDS_API_KEY") or "").strip()
         if not cds_key: raise ERA5Error("Missing CDS API key.")
@@ -534,5 +527,4 @@ def wind_downloader(directory, api_key, source, processes, process_key, key, lat
     start, end, time_zone, logger, method="bilinear", max_wait_hours=2):
     _run_job(directory, processes, process_key, key, logger, wind_job,
         api_key=api_key, source=source, lat=lat, lon=lon, start=start, end=end, 
-        time_zone=time_zone, method=method, max_wait_hours=max_wait_hours
-    )
+        time_zone=time_zone, method=method, max_wait_hours=max_wait_hours)

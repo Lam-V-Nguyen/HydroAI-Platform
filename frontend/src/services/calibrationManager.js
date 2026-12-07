@@ -138,6 +138,9 @@ function pollResampling(project, seconds=5) {
                     obj.progressText.innerText = statusRes.message || 'Resampling failed.';
                     alert(statusRes.message || 'Resampling failed.');
                 }
+                if (statusRes.status === 'finished') { 
+                    alert(statusRes.message || 'Resampling completed successfully.'); 
+                }
             }
         } catch (error) {
             stopPoller(key); state.running[key] = false; obj.progressText.innerText = 'Polling error.';
@@ -712,10 +715,11 @@ function calibrationManager() {
             depthSelection, obsData, station: stationName
         }); signalSender('hideOverlay');
         if (data.status === 'error') { alert(data.message); return; }
-        if (data.content?.removed?.length) {
-            showRemovedObservations(data.content.removed, {
+        const flagged = [...(data.content?.removed || []), ...(data.content?.outliers || [])];
+        if (flagged.length) {
+            showRemovedObservations(flagged, {
                 note: data.content.qc, fileName: 'obs_qc_removed_comparison.csv',
-                title: 'Observations removed by the quality control (comparison period)'
+                title: 'Observations not used in the comparison (QC + outliers)'
             });
         }
         if (data.content?.note) alert(data.content.note); 

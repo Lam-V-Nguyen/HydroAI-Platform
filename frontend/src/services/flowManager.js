@@ -788,7 +788,7 @@ function weatherManager() {
                 obj.weatherTableContainer.style.display = 'none'; obj.weatherDownloadContainer.style.display = 'block';
                 const value = [
                     'YYYY-mm-dd HH:mm:ss', 'Precipitation', 'Temperature', 'Shortwave Radiation', 
-                    'Longwave Radiation', 'Wind Speed', 'Pressure'
+                    'TOA Radiation', 'Wind Speed', 'Pressure'
                 ];
                 deleteTable(obj.weatherTable); addRowToTable(obj.weatherTable, value);
             }

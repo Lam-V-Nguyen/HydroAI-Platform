@@ -201,16 +201,6 @@ export function plotComparison(container, data) {
                 });
             }
         }
-        // Observations removed by the quality control (shown, not used in the metrics)
-        const removedHere = (data.removed || []).filter(r => Math.abs(Number(r.depth) - Number(d)) <= 0.5);
-        if (removedHere.length) {
-            traces.push({
-                x: removedHere.map(r => stringToUTC(r.Time)), y: removedHere.map(r => Number(r.temperature)),
-                type: 'scatter', mode: 'markers', name: 'Removed (QC)', text: removedHere.map(r => `${r.depth} m, ${r.reason}`),
-                marker: { symbol: 'x', size: 7, color: '#7f7f7f' },
-                hovertemplate: 'Removed: %{y:.3f}°C (%{text})<extra></extra>',
-            });
-        }
         // Original scenario (before calibration)
         if (initial) {
             const { x, y } = seriesOf(initial.sim, simCol);
@@ -234,6 +224,29 @@ export function plotComparison(container, data) {
                 });
             }
         }
+        // Values not used in the line or the metrics: raw values removed by the QC (grey x, within 0.5 m of this
+        // depth) and isolated jumps in this depth series (orange diamond). The y axis keeps the range of the data;
+        // a value outside it is drawn at the edge as a triangle (the hover gives the real value).
+        const ys = traces.flatMap(t => t.y).filter(Number.isFinite);
+        let yRange = null;
+        if (ys.length) {
+            const lo = Math.min(...ys), hi = Math.max(...ys), pad = Math.max(0.3, 0.06 * (hi - lo));
+            yRange = [lo - pad, hi + pad];
+        }
+        const addFlagged = (rows, name, color, symbol) => {
+            if (!rows.length) return;
+            const val = rows.map(r => Number(r.temperature));
+            const out = (v) => yRange && v > yRange[1] ? 'triangle-up' : yRange && v < yRange[0] ? 'triangle-down' : symbol;
+            traces.push({
+                x: rows.map(r => stringToUTC(r.Time)), type: 'scatter', mode: 'markers', name, cliponaxis: false,
+                y: val.map(v => yRange ? Math.min(yRange[1], Math.max(yRange[0], v)) : v),
+                customdata: rows.map((r, i) => [val[i], r.depth, r.reason]),
+                marker: { color, size: 8, symbol: val.map(out), line: { width: 1, color } },
+                hovertemplate: `${name}: %{customdata[0]:.2f}°C at %{customdata[1]} m (%{customdata[2]})<extra></extra>`,
+            });
+        };
+        addFlagged((data.removed || []).filter(r => Math.abs(Number(r.depth) - Number(d)) <= 0.5), 'Removed (QC)', '#7f7f7f', 'x');
+        addFlagged((data.outliers || []).filter(r => Number(r.depth) === Number(d)), 'Outlier', '#ff7f0e', 'diamond-open');
         // Layout
         const layout = {
             title: {
@@ -255,7 +268,7 @@ export function plotComparison(container, data) {
                 },
                 showgrid: true, gridcolor: 'rgba(0,0,0,0.15)',
                 linecolor: 'black', ticks: 'outside', ticklen: 6, 
-                tickwidth: 1, tickcolor: 'black',
+                tickwidth: 1, tickcolor: 'black', ...(yRange ? { range: yRange } : {}),
             },
             legend: {
                 x: 0.03, y: 0.95, xanchor: 'left', yanchor: 'top', bgcolor: 'rgba(255,255,255,0.65)',

@@ -1,4 +1,4 @@
-import os, pickle, warnings, optuna, json, netCDF4, threading
+import os, pickle, warnings, optuna, json, netCDF4, threading, zipfile
 from pyproj import Transformer, CRS
 from scipy.spatial import KDTree
 from config import SOURCE_BACKEND, DATA_DIR
@@ -18,25 +18,60 @@ _LAKE_LOCK = threading.Lock()
 LAKE_CACHE_DIR = os.path.join(DATA_DIR, "lakes_cache")
 LAKES_JSON = os.path.join(LAKE_CACHE_DIR, "lakes.json")              # {municipality: [lake names]}
 LAKES_NAME_JSON = os.path.join(LAKE_CACHE_DIR, "lakes_name.json")    # unique lake names
+LAKE_ZIP = os.path.join(SOURCE_BACKEND, "lakes_database.zip")
 
 class GridError(ValueError):
     """Grid error"""
 
+def _lake_source(name: str) -> tuple[str, str]:
+    """(path geopandas can read, file whose time stamp tells when the data changed) for <name>.shp
+    inside lakes_database.zip (GDAL /vsizip/, nothing is extracted)."""
+    if os.path.isfile(LAKE_ZIP):
+        with zipfile.ZipFile(LAKE_ZIP) as z:
+            members = [m for m in z.namelist() if os.path.basename(m).lower() == f"{name}.shp"
+                and not m.startswith("__MACOSX/")]
+        if not members: raise GridError(f"'{name}.shp' is not in {os.path.basename(LAKE_ZIP)}.")
+        return f"/vsizip/{os.path.abspath(LAKE_ZIP).replace(os.sep, '/')}/{members[0]}", LAKE_ZIP
+    raise GridError(f"The lake database is missing: put lakes_database.zip (with lakes.shp and depth.shp) "
+        f"in {SOURCE_BACKEND}.")
+
+def _cache_is_stale(pkl: str, source_file: str | None) -> bool:
+    """The cache is built again when it is missing or older than lakes_database.zip (no manual delete needed)."""
+    if not os.path.exists(pkl): return True
+    return source_file is not None and os.path.getmtime(pkl) < os.path.getmtime(source_file)
+
+def _load_pkl(key: str, pkl: str) -> None:
+    """(Re)load a pickle into memory only when the file on disk is not the one already loaded."""
+    mtime = os.path.getmtime(pkl)
+    if key not in _LAKE_CACHE or _LAKE_CACHE.get(f"{key}_mtime") != mtime:
+        with open(pkl, "rb") as f: _LAKE_CACHE[key] = pickle.load(f)
+        _LAKE_CACHE[f"{key}_mtime"] = mtime
+
 def shared_lake_db():
+    """Checked on every call (a few os.stat): lakes_cache deleted while the server runs, or a new
+    lakes_database.zip, rebuilds the cache and reloads the data in memory - no restart needed."""
     with _LAKE_LOCK:
-        if "lake_db" not in _LAKE_CACHE:
-            os.makedirs(LAKE_CACHE_DIR, exist_ok=True)
-            lake_pkl, depth_pkl = os.path.join(LAKE_CACHE_DIR, "lakes.pkl"), os.path.join(LAKE_CACHE_DIR, "depth.pkl")
-            if not os.path.exists(lake_pkl): initLakes(lake_path=lake_pkl)
-            if not os.path.exists(depth_pkl): initLakes(depth_path=depth_pkl)
-            with open(lake_pkl, "rb") as f: _LAKE_CACHE["lake_db"] = pickle.load(f)
-            with open(depth_pkl, "rb") as f: _LAKE_CACHE["depth_db"] = pickle.load(f)
+        os.makedirs(LAKE_CACHE_DIR, exist_ok=True)
+        lake_pkl, depth_pkl = os.path.join(LAKE_CACHE_DIR, "lakes.pkl"), os.path.join(LAKE_CACHE_DIR, "depth.pkl")
+        check = LAKE_ZIP if os.path.isfile(LAKE_ZIP) else None
+        if _cache_is_stale(lake_pkl, check):
+            initLakes(lake_path=lake_pkl, lake_src=_lake_source("lakes")[0])
+            for js in (LAKES_JSON, LAKES_NAME_JSON):          # lists made from the old data
+                if os.path.exists(js): os.remove(js)
+        if _cache_is_stale(depth_pkl, check):
+            initLakes(depth_path=depth_pkl, depth_src=_lake_source("depth")[0])
+        _load_pkl("lake_db", lake_pkl); _load_pkl("depth_db", depth_pkl)
         return _LAKE_CACHE["lake_db"], _LAKE_CACHE["depth_db"]
 
 def _write_json_atomic(path: str, data) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)      # lakes_cache may have been deleted
     tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f: json.dump(data, f)
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f: json.dump(data, f)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp): os.remove(tmp)
+        raise
 
 def lake_generation(project_cache: dict | None = None) -> tuple[str, str]:
     """Load the shared lake database (into project_cache by reference) and make sure the two JSON lists exist.
@@ -51,29 +86,35 @@ def lake_generation(project_cache: dict | None = None) -> tuple[str, str]:
             _write_json_atomic(LAKES_NAME_JSON, np.unique(lake_db['name'].values).tolist())
     return LAKES_JSON, LAKES_NAME_JSON
 
-def initLakes(lake_path=None, depth_path=None):
-    # Load lake database
-    lake_dir = os.path.join(SOURCE_BACKEND, 'lakes_database')
+def _dump_atomic(obj, path: str) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, 'wb') as f: pickle.dump(obj, f)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp): os.remove(tmp)
+        raise
+
+def initLakes(lake_path=None, depth_path=None, lake_src=None, depth_src=None):
+    """Read lakes.shp / depth.shp from lakes_database.zip once and cache them as pickle files."""
     if lake_path is not None:
-        lake_db_path, lake_db = os.path.normpath(os.path.join(lake_dir, 'lakes.shp')), None
-        if os.path.exists(lake_db_path):
-            lake_db = gpd.read_file(lake_db_path)
-            if lake_db.crs != 'EPSG:4326': lake_db = lake_db.to_crs(crs='EPSG:4326')
-            lake_db = lake_db.dropna(subset=['name', 'region', 'geometry'])
-            lake_db['name'] = lake_db['name'].fillna('Unnamed Lake')
-            lake_db['region'] = lake_db['region'].where(
-                lake_db['region'].notna(),
-                'Unknown Municipality' + lake_db["id"].fillna(-1).astype(int).map(str))
-            lake_db['id'] = lake_db['id'].astype('int64')
-        with open(lake_path, 'wb') as f: pickle.dump(lake_db, f)
+        lake_db = gpd.read_file(lake_src or _lake_source("lakes")[0])
+        if lake_db.crs != 'EPSG:4326': lake_db = lake_db.to_crs(crs='EPSG:4326')
+        lake_db = lake_db.dropna(subset=['name', 'region', 'geometry'])
+        lake_db['name'] = lake_db['name'].fillna('Unnamed Lake')
+        lake_db['region'] = lake_db['region'].where(
+            lake_db['region'].notna(),
+            'Unknown Municipality' + lake_db["id"].fillna(-1).astype(int).map(str))
+        lake_db['id'] = lake_db['id'].astype('int64')
+        _dump_atomic(lake_db, lake_path)
     if depth_path is not None:
-        depth_db_path = os.path.normpath(os.path.join(lake_dir, 'depth.shp'))
-        depth_db = gpd.read_file(depth_db_path)
+        depth_db = gpd.read_file(depth_src or _lake_source("depth")[0])
         depth_db['id'] = depth_db['id'].astype('int64')
         depth_db.set_index('id', inplace=True)
         if depth_db.crs != 'EPSG:4326': depth_db = depth_db.to_crs(crs='EPSG:4326')
         depth_db['depth'] = depth_db['depth'].astype(float)
-        with open(depth_path, 'wb') as f: pickle.dump(depth_db, f)
+        _dump_atomic(depth_db, depth_path)
 
 def remove_holes(geom, cell_size: float | None = 0):
     geom = geom.buffer(0)
@@ -312,8 +353,7 @@ def meshkernel_to_Ugrid(mk: MeshKernel, crs: str):
             "edge_face_connectivity": "mesh2d_edge_faces",
             "face_dimension": "mesh2d_nFaces",
             "face_coordinates": "mesh2d_face_x mesh2d_face_y",
-            "edge_coordinates": "mesh2d_edge_x mesh2d_edge_y"},
-    )
+            "edge_coordinates": "mesh2d_edge_x mesh2d_edge_y"})
     ds["mesh2d"].attrs["grid_mapping"] = "crs"
     ds = ds.set_coords(["mesh2d_node_x", "mesh2d_node_y"])
     return ds
@@ -477,8 +517,7 @@ def local_selection(mesh, areas: list, crs: str, band_cells: float = 1.0) -> dic
     (the nodes there may move so the optimized area joins the rest of the grid smoothly)."""
     from shapely.ops import unary_union
     from shapely.geometry import MultiPolygon as MP
-    tr = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
-    polys = []
+    tr = Transformer.from_crs("EPSG:4326", crs, always_xy=True); polys = []
     for ring in areas or []:
         pts = np.asarray(ring, dtype=np.float64)
         if pts.ndim != 2 or pts.shape[0] < 3 or pts.shape[1] != 2: continue
@@ -835,8 +874,7 @@ def grid_quality_report(mk: MeshKernel, crs: str) -> dict:
     k, crs_m = to_metric_kernel(mk, crs)
     mesh = k.mesh2d_get()
     centers = k.mesh2d_get_small_flow_edge_centers(constants.DFM_SMALL_LINK_THRESHOLD)
-    cx, cy = np.asarray(centers.x_coordinates), np.asarray(centers.y_coordinates)
-    points = []
+    cx, cy = np.asarray(centers.x_coordinates), np.asarray(centers.y_coordinates); points = []
     if cx.size:
         lon, lat = Transformer.from_crs(crs_m, "EPSG:4326", always_xy=True).transform(cx, cy)
         points = [[float(a), float(b)] for a, b in zip(lat, lon)]
@@ -922,8 +960,7 @@ def remove_old_grid_files(folder: str, keep_file: str, old_file: str | None = No
     keep = os.path.normcase(os.path.abspath(os.path.join(folder, keep_file)))
     candidates = set(glob.glob(os.path.join(folder, "*_net.nc")))
     candidates |= {p for p in glob.glob(os.path.join(folder, "*.nc"))
-        if re.search(r"_backup_\d{8}_\d{6}\.nc$|_tmp\.nc$", os.path.basename(p), re.IGNORECASE)
-    }
+        if re.search(r"_backup_\d{8}_\d{6}\.nc$|_tmp\.nc$", os.path.basename(p), re.IGNORECASE)}
     if old_file: candidates.add(os.path.join(folder, old_file))
     deleted = []
     for p in candidates:

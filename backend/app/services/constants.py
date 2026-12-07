@@ -147,6 +147,10 @@ STALE_RESULTS = (
     "failed_cases.json", "optuna.csv", "optuna_importance.csv",
 )
 OUTPUT_DIR, FEATURES_FILE = "output", "features.json"
+INIT_TEMP_TOL = 0.1
+QC_SERIES_WINDOW = 7          # comparison: Hampel window = nearest profiles of one depth series
+
+
 
 # Data Download
 DATASET_POINT = "reanalysis-era5-single-levels-timeseries"
@@ -407,8 +411,8 @@ FILL_LIMIT = -998.0        # DELWAQ writes -999 for inactive cells (z-layers) â€
 SMALL_FLOW_EDGE_THRESHOLD = 0.15
 DFM_SMALL_LINK_THRESHOLD = 0.1      # D-Flow FM default (Removesmalllinkstrsh)
 FILL_INT, FILL_DBL = -999, -999.0
-DEPTH_MISSING_HINT = ("Please interpolate the depth for the grid nodes first (Grid tab -> Interpolation), "
-    "save the grid and use it in this scenario. Otherwise the HYD simulation cannot be run correctly."
+DEPTH_MISSING_HINT = ("Please interpolate the depth for the grid nodes first (Grid tab -> Interpolation).\n"
+    "Save the grid and use it in this scenario.\nOtherwise the HYD simulation cannot be run correctly."
 )
 
 # YAML

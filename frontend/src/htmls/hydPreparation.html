@@ -74,6 +74,11 @@
                                         <span class="checkbox-note">computed from NVE data if available, otherwise estimated from Air Temperature</span>
                                     </label>
                                 </div>
+                                <div class="field-inline" id="hyd-source-fixed-temp-container" style="display: none;">
+                                    <label for="hyd-source-fixed-temp" style="width: 220px;">Inflow Water Temperature (°C):</label>
+                                    <input type="text" id="hyd-source-fixed-temp" placeholder="Water temperature" value="3.0"
+                                        title="Constant water temperature of the inflow, used for every time step">
+                                </div>
                                 <button type="button" id="nve-download-btn">Download Discharge</button>
                                 <div class="field-inline">
                                     <a style="margin-top: 0; font-size: 14px;">References:</a>
@@ -84,16 +89,16 @@
                             </div>
                         </div>
                         <div class="tile" style="grid-column: span 2;" id="discharge-container">
-                            <h3>Discharge and Initial Water Temperature</h3>
-                            <table class="attributes-table" id="discharge-table">
-                                <thead><tr><th>Time</th><th>Discharge (m³/s)</th><th>Initial Water Temperature (°C)</th></tr></thead>
+                            <h3>Discharge and Inflow Water Temperature</h3>
+                            <table class="attributes-table" id="discharge-table" style="height: 300px;">
+                                <thead><tr><th>Time</th><th>Discharge (m³/s)</th><th>Inflow Water Temperature (°C)</th></tr></thead>
                                 <tbody><tr>
                                     <td><input type="text" placeholder="YYYY-MM-DD HH:MM:SS"></td>
                                     <td><input type="text" placeholder="Discharge"></td>
-                                    <td><input type="text" placeholder="Initial Water Temperature"></td>
+                                    <td><input type="text" placeholder="Inflow Water Temperature"></td>
                                 </tr></tbody>
                             </table>
-                            <div class="log-container" id="discharge-log-container" style="height: 250px; display: none;">
+                            <div class="log-container" id="discharge-log-container" style="height: 300px; display: none;">
                                 <textarea wrap="off" class="log-text" id="discharge-log-text" placeholder="Logs..." readonly></textarea>
                             </div>
                         </div>
@@ -148,12 +153,12 @@
                                     <input type="text" id="hyd-source-lon" placeholder="Longitude (°)">
                                 </div>
                                 <div class="field-inline">
-                                    <label for="hyd-source-min-depth" style="width: 220px;">Min. Depth at Source (m):</label>
+                                    <label for="hyd-source-min-depth" style="width: 120px;">Min. Depth (m):</label>
                                     <input type="text" id="hyd-source-min-depth" placeholder="Min. depth" value="1">
                                     <button type="button" id="hyd-source-snap-btn">Snap Source to Grid</button>
                                 </div>
                                 <div class="field-inline">
-                                    <label for="hyd-source-salinity" style="width: 220px;">Initial Water Salinity (ppt):</label>
+                                    <label for="hyd-source-salinity" style="width: 150px;">Inflow Salinity (ppt):</label>
                                     <input type="text" id="hyd-source-salinity" placeholder="Salinity" value="0.02">
                                 </div>
                                 <button type="button" id="hyd-source-compute-btn">Recompute Discharge</button>
@@ -167,7 +172,7 @@
                             </div>
                             <table class="attributes-table" id="hyd-source-table">
                                 <thead><tr>
-                                    <th>Time</th><th>Discharge (m³/s)</th><th>Salinity (ppt)</th><th>Water Temperature (°C)</th>
+                                    <th>Time</th><th>Discharge (m³/s)</th><th>Inflow Salinity (ppt)</th><th>Inflow Water Temperature (°C)</th>
                                 </tr></thead>
                                 <tbody>
                                     <tr>

@@ -18,14 +18,15 @@ def get_scenario(body: dict = Depends(functions.json_body), user=Depends(functio
         in_dir = os.path.normpath(os.path.join(project_dir, "input"))
         mdu_path = os.path.normpath(os.path.join(in_dir, "FlowFM.mdu"))
         default_data = {"avgLat": "", "avgLon": "", "gridPath": "", "nLayers": "10", "startDate": "", "stopDate": "",
-            "obsPointTable": [], "crossSectionTable": [], "boundaryTable": [], "weatherPath": [],
+            "obsPointTable": [], "crossSectionTable": [], "crossSectionName": "", "boundaryTable": [], "weatherPath": [],
             "userTimestepDate": "0", "userTimestepTime": "00:10:00", "nodalTimestepDate": "0", 
             "nodalTimestepTime": "00:10:00", "wqIntervalDate": "0", "wqIntervalTime": "06:00:00",
             "wqStart": "", "wqStop": "", "hisIntervalDate": "0", "hisIntervalTime": "06:00:00", 
             "hisStart": "", "hisStop": "", "mapIntervalDate": "0", "mapIntervalTime": "06:00:00", 
             "mapStart": "", "mapStop": "", "statisticDate": "1", "statisticTime": "00:00:00", 
             "timingDate": "1", "timingTime": "00:00:00", "initWaterLevel": "0.0", "initSalinity": "0.02", 
-            "initTemperature": "3.0", "weatherName": "", "meteoName": "", "weatherType": "", "meteoPath": []}
+            "initTemperature": "3.0", "weatherName": "", "meteoName": "", "weatherType": "", "meteoPath": [],
+            "processSalinity": "1", "processTemperature": "5"}
         if os.path.exists(mdu_path):
             ref_date: datetime | None = None
             start_sim: datetime | None = None
@@ -37,7 +38,7 @@ def get_scenario(body: dict = Depends(functions.json_body), user=Depends(functio
                     if line.startswith('AngLat'):
                         parts = [p.strip() for p in line.split("=") if p.strip()]
                         if len(parts) == 2: data["avgLat"] = parts[1].strip()
-                    if line.startswith('AngLon'):
+                    elif line.startswith('AngLon'):
                         parts = [p.strip() for p in line.split("=") if p.strip()]
                         if len(parts) == 2: data["avgLon"] = parts[1].strip()
                     elif line.startswith('NetFile'):
@@ -68,20 +69,25 @@ def get_scenario(body: dict = Depends(functions.json_body), user=Depends(functio
                         else: return JSONResponse({"status": 'error', "message": "No end time detected. Please check the scenario again."})
                     elif line.startswith('ObsFile'):
                         parts = [p.strip() for p in line.split("=") if p.strip()]
-                        if len(parts) == 2:
-                            obs_path = os.path.normpath(os.path.join(in_dir, parts[1].strip()))
+                        obs_path = os.path.normpath(os.path.join(in_dir, parts[1])) if len(parts) == 2 else ''
+                        if obs_path and os.path.exists(obs_path):
                             with open(obs_path, 'r', encoding=functions.encoding_detect(obs_path)) as f:
                                 lines = f.readlines()
                             data["obsPointTable"] = [[z.replace("'", ""), y, x] 
                                 for x, y, z in [line.split() for line in lines if len(line.split()) == 3]]
                     elif line.startswith('CrsFile'):
                         parts = [p.strip() for p in line.split("=") if p.strip()]
-                        if len(parts) == 2:
-                            crs_path = os.path.normpath(os.path.join(in_dir, parts[1].strip()))
+                        crs_path = os.path.normpath(os.path.join(in_dir, parts[1])) if len(parts) == 2 else ''
+                        if crs_path and os.path.exists(crs_path):
                             with open(crs_path, 'r', encoding=functions.encoding_detect(crs_path)) as f:
                                 lines = f.readlines()
                             data["crossSectionTable"] = [[z, y, x] 
                                 for x, y, z in [line.split() for line in lines if len(line.split()) == 3]]
+                            # Name of the cross-section set: 1st line of the .pli (else the file name without _crs.pli).
+                            # Without it the page could not save the cross-sections again (CrsFile became empty).
+                            first = lines[0].strip() if lines else ''
+                            data["crossSectionName"] = first if first and len(first.split()) == 1 else \
+                                re.sub(r'_crs\.pli$', '', parts[1], flags=re.I)
                     elif line.startswith('ExtForceFileNew'):
                         parts = [p.strip() for p in line.split("=") if p.strip()]
                         if len(parts) == 2:
@@ -90,13 +96,13 @@ def get_scenario(body: dict = Depends(functions.json_body), user=Depends(functio
                             with open(boundary_path, 'r', encoding=functions.encoding_detect(boundary_path)) as f:
                                 for line1 in f:
                                     if line1.strip().startswith('locationFile'):
-                                        parts = line1.split("=")
-                                        if len(parts) >= 2 and parts[1] not in boundary_names:
-                                            file_path = os.path.normpath(os.path.join(in_dir, parts[1].replace("\n", "")))
+                                        loc = line1.split("=", 1)[1].strip() if "=" in line1 else ''
+                                        if loc and loc not in boundary_names:
+                                            file_path = os.path.normpath(os.path.join(in_dir, loc))
                                             with open(file_path, 'r', encoding=functions.encoding_detect(file_path)) as f:
                                                 line_files = f.readlines()
                                             boundary.append([[z, y, x] for x, y, z in [line.split() for line in line_files if len(line.split()) == 3]])
-                                            boundary_names.append(parts[1])
+                                            boundary_names.append(loc)
                                     elif line1.strip().startswith('forcingFile'):
                                         parts = line1.split("=")
                                         if len(parts) >= 2 and parts[1] not in forcing: forcing.append(parts[1])
@@ -202,16 +208,29 @@ def get_scenario(body: dict = Depends(functions.json_body), user=Depends(functio
                     elif line.startswith('InitialSalinity'):
                         parts = [p.strip() for p in line.split("=") if p.strip()]
                         if len(parts) == 2: data["initSalinity"] = parts[1].strip()
-                    elif line.startswith('Temperature'):
+                    elif line.startswith('InitialTemperature'):
                         parts = [p.strip() for p in line.split("=") if p.strip()]
                         if len(parts) == 2: data["initTemperature"] = parts[1].strip()
+                    elif re.match(r'^(Salinity|Temperature)\s*=', line):     # process switches (not initial values)
+                        key, value = [p.strip() for p in line.split("=", 1)]
+                        data["processSalinity" if key == 'Salinity' else "processTemperature"] = value
+                # Scenarios saved while the cross-section name was not restored have 'CrsFile =' empty in the MDU, but the
+                # *_crs.pli file is still in the input folder -> show it again (saving the scenario writes CrsFile back)
+                if not data["crossSectionTable"]:
+                    crs_files = sorted(p for p in os.listdir(in_dir) if p.lower().endswith('_crs.pli'))
+                    if crs_files:
+                        with open(os.path.join(in_dir, crs_files[0]), 'r', encoding=functions.encoding_detect(os.path.join(in_dir, crs_files[0]))) as f:
+                            lines = f.readlines()
+                        data["crossSectionTable"] = [[z, y, x] for x, y, z in [ln.split() for ln in lines if len(ln.split()) == 3]]
+                        first = lines[0].strip() if lines else ''
+                        data["crossSectionName"] = first if first and len(first.split()) == 1 else crs_files[0][:-len('_crs.pli')]
             # Get weather files
             weather_path = os.path.normpath(os.path.join(in_dir, "FlowFM.ext"))
             if not os.path.exists(weather_path): 
                 return JSONResponse({"status": 'error', "message": "No weather data detected. Please check the scenario again."})
             with open(weather_path, 'r', encoding=functions.encoding_detect(weather_path)) as f:
                 content = f.read()
-            blocks, variables = content.strip().split('\n\n'), ''
+            blocks, variables = re.split(r'\n\s*\n', content.strip()), ''
             for block in blocks:
                 params = {}
                 for line in block.splitlines():
@@ -234,8 +253,8 @@ def get_scenario(body: dict = Depends(functions.json_body), user=Depends(functio
                 with open(meteo_path, 'r', encoding=functions.encoding_detect(meteo_path)) as f:
                     lines = f.readlines()
                 for line in lines:
-                    line = line.replace("\n", "")
                     temp = line.strip().split()
+                    if not temp: continue                     # empty line (e.g. at the end of the file)
                     if ref_date is None: raise ValueError("ref_date is not set")
                     val = ref_date + timedelta(seconds=float(temp[0].strip())*60.0)
                     temp[0] = functions.utc_to_local(val, time_zone)
@@ -263,7 +282,7 @@ def get_scenario(body: dict = Depends(functions.json_body), user=Depends(functio
                 data["weatherPath"] = weathers
             return JSONResponse({"status": 'ok', "content": data})
         else: return JSONResponse({"status": 'new', "content": default_data})
-    except Exception as e: functions.error('/get_scenario', f"Error: {str(e)}\nConsider running the scenario again.")
+    except Exception as e: functions.error('/get_scenario', f"{str(e)}\nConsider running the scenario again.")
 
 # Get list of source from .ext file
 @router.post("/init_source")
@@ -288,13 +307,14 @@ def init_source(user=Depends(functions.basic_auth), body: dict = Depends(functio
             if len(item_remove) > 0:
                 item_remove = item_remove[0]
                 temp_path = os.path.normpath(os.path.join(PROJECT_ROOT, project_name, "input"))
-                for part in parts:
-                    if item_remove in part:
+                for part in list(parts):                      # copy: parts is changed inside the loop
+                    if f'FILENAME={item_remove}.pli' in part:   # exact name: 'river1' must not match 'river10'
                         parts.remove(part)
                         pli_path = os.path.normpath(os.path.join(temp_path, f"{item_remove}.pli"))
                         tim_path = os.path.normpath(os.path.join(temp_path, f"{item_remove}.tim"))
-                        if os.path.exists(pli_path): os.remove(pli_path)
-                        if os.path.exists(tim_path): os.remove(tim_path)
+                        src_path = os.path.normpath(os.path.join(temp_path, f"{item_remove}.src"))
+                        for fp in (pli_path, tim_path, src_path):
+                            if os.path.exists(fp): os.remove(fp)
             with open(path, 'w', encoding=functions.encoding_detect(path)) as file:
                 joined_parts = '\n\n'.join(parts)
                 file.write(f"\n{joined_parts}\n")
@@ -376,10 +396,10 @@ def update_boundary(user=Depends(functions.basic_auth), body: dict = Depends(fun
                 content = f.read()
             parts = re.split(r'(?=\[forcing\])', content)  # Split the file content
             parts = [p.strip() for p in parts if p.strip()]  # Remove empty parts
-            if (any(subBoundaryName in part for part in parts)): 
-                index = parts.index([part for part in parts if subBoundaryName in part][0])
-                parts[index] = update_content
-            else: parts.append(update_content)                
+            name_re = re.compile(rf'^\s*Name\s*=\s*{re.escape(subBoundaryName)}\s*$', re.M)
+            found = [i for i, part in enumerate(parts) if name_re.search(part)]
+            if found: parts[found[0]] = update_content
+            else: parts.append(update_content)
             with open(file_path, 'w', encoding=functions.encoding_detect(file_path)) as file:
                 joined_parts = '\n\n'.join(parts); file.write(joined_parts)
                 file.flush(); os.fsync(file.fileno())
@@ -390,41 +410,61 @@ def update_boundary(user=Depends(functions.basic_auth), body: dict = Depends(fun
         return JSONResponse({"status": 'ok', "message": f"Saved successfully: 'Sub-boundary: {subBoundaryName} - Type: {boundary_type}'."})
     except Exception as e: functions.error('/update_boundary', e)
 
+# Time unit of a .bc forcing block: 'Unit = <seconds|minutes|hours|days> since <yyyy-mm-dd>[ hh:mm[:ss]]'
+_BC_TIME_UNIT = re.compile(r'^(seconds|minutes|hours|days)\s+since\s+(\d{4}-\d{1,2}-\d{1,2})(?:[ T](\d{1,2}:\d{2}(?::\d{2})?))?', re.I)
+_UNIT_SECONDS = {'seconds': 1, 'minutes': 60, 'hours': 3600, 'days': 86400}
+
+def _read_bc_forcing(path: str, name: str, default_ref: datetime | None = None) -> list[tuple[datetime, str]]:
+    """[(UTC time, value)] of the [forcing] block 'Name = <name>' (exact name: 'B_1' does not match 'B_10').
+    Times use the block's own 'Unit = ... since ...'; default_ref (MDU RefDate, seconds) only if it has none."""
+    rows, inside, origin, scale = [], False, None, 1
+    with open(path, 'r', encoding=functions.encoding_detect(path)) as f:
+        for raw in f:
+            line = raw.split('#', 1)[0].strip()
+            if not line: continue
+            if line.startswith('['):                       # next block: the one asked for is complete
+                if inside: break
+                continue
+            if '=' in line:
+                key, value = [p.strip() for p in line.split('=', 1)]
+                key = key.lower()
+                if key == 'name': inside = (value == name)
+                elif inside and key == 'unit' and (m := _BC_TIME_UNIT.match(value)):
+                    scale = _UNIT_SECONDS[m.group(1).lower()]
+                    origin = datetime.fromisoformat(f"{m.group(2)} {m.group(3) or '00:00:00'}").replace(tzinfo=timezone.utc)
+                continue
+            if not inside: continue
+            parts = line.split()
+            if len(parts) < 2: continue
+            try: t = float(parts[0]); float(parts[1])
+            except ValueError: continue
+            base = origin or default_ref
+            if base is None: raise ValueError(f"No time unit ('Unit = ... since ...') for '{name}' in {os.path.basename(path)}")
+            rows.append((base + timedelta(seconds=t * scale), parts[1]))
+    return rows
+
 # Get boundary properties
 @router.post("/get_boundary_params")
 def get_boundary_params(user=Depends(functions.basic_auth), body: dict = Depends(functions.json_body)):
     try:
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         boundary_name, boundary_type = body.get('boundaryName'), body.get('boundaryType')
-        time_zone, ref_date = body.get('timeZone'), 0
+        time_zone = body.get('timeZone')
+        if boundary_type not in ('WaterLevel', 'Contaminant'): return JSONResponse({"status": 'new'})
         input_dir = os.path.normpath(os.path.join(PROJECT_ROOT, project_name, "input"))
         type_path = os.path.normpath(os.path.join(input_dir, f"{boundary_type}.bc"))
-        mdu_path = os.path.normpath(os.path.join(input_dir, "FlowFM.mdu"))
-        if not os.path.exists(type_path) or not os.path.exists(mdu_path): return JSONResponse({"status": 'new'})
-        with open(mdu_path, 'r', encoding=functions.encoding_detect(mdu_path)) as f:
-            for raw_line in f:
-                line = raw_line.split("#")[0].strip()
-                if line.startswith('RefDate'):
-                    parts = [p.strip() for p in line.split("=") if p.strip()]
-                    if len(parts) == 2:
-                        ref_date = datetime.strptime(parts[1].strip(), "%Y%m%d").replace(tzinfo=timezone.utc)
-        if not isinstance(ref_date, datetime): raise ValueError(f"Invalid ref_date: {ref_date}")
-        with open(type_path, 'r', encoding=functions.encoding_detect(type_path)) as f:
-            lines = f.readlines()
-        current_data, check, content = [], False, []
-        for line in lines:
-            if not line.strip(): continue
-            if line.startswith("Name"):
-                temp_name = line.split("=", 1)[1].strip()
-                if temp_name == boundary_name: check = True
-            if line[0].isdigit() and check: current_data.append(line.replace("\n", ""))
-            if line.startswith("[forcing]"): check = False
-        for line in current_data:
-            temp = line.strip().split()
-            val = ref_date + timedelta(seconds=float(temp[0].strip()))
-            content.append([functions.utc_to_local(val, time_zone), temp[1]])
-        if not content: return JSONResponse({"status": 'new'})
-        return JSONResponse({"status": 'ok', "content": content})   
+        if not os.path.exists(type_path): return JSONResponse({"status": 'new'})
+        # MDU RefDate: only a fallback for old .bc files without 'Unit = ... since ...'
+        ref_date, mdu_path = None, os.path.join(input_dir, "FlowFM.mdu")
+        if os.path.exists(mdu_path):
+            with open(mdu_path, 'r', encoding=functions.encoding_detect(mdu_path)) as f:
+                for raw_line in f:
+                    m = re.match(r'^\s*RefDate\s*=\s*(\d{8})', raw_line)
+                    if m: ref_date = datetime.strptime(m.group(1), "%Y%m%d").replace(tzinfo=timezone.utc); break
+        rows = _read_bc_forcing(type_path, boundary_name, ref_date)
+        if not rows: return JSONResponse({"status": 'new'})
+        content = [[functions.utc_to_local(t, time_zone), v] for t, v in rows]
+        return JSONResponse({"status": 'ok', "content": content})
     except Exception as e: functions.error('/get_boundary_params', e)
 
 # Check boundary conditions
@@ -466,7 +506,7 @@ def delete_boundary(user=Depends(functions.basic_auth), body: dict = Depends(fun
             boundary_path = os.path.normpath(os.path.join(path, f"{boundary}.pli"))
             if os.path.exists(boundary_path):
                 os.remove(boundary_path)
-                message += f"- Deleted successfully: {boundary}'.pli.\n"
+                message += f"- Deleted successfully: {boundary}.pli.\n"
         if os.path.exists(ext_path):
             os.remove(ext_path)
             message += "- Deleted successfully: FlowFM_bnd.ext.\n"
@@ -518,19 +558,59 @@ async def save_source(request: Request, user=Depends(functions.basic_auth)):
                 f.write(f'{source_name}\n')
                 f.write('    1    2\n')
                 f.write(f"{lon}  {lat}\n")
-            # Write .tim file
-            tim_path = os.path.normpath(os.path.join(path, f"{source_name}.tim"))
-            with open(tim_path, 'w', encoding=functions.encoding_detect(tim_path)) as f:
+            # Write <source>.src (all columns: minutes, Q, salinity, temperature) and <source>.tim (the columns
+            # D-Flow FM reads with the processes switched on in the MDU)
+            src_path = os.path.normpath(os.path.join(path, f"{source_name}.src"))
+            with open(src_path, 'w', encoding='utf-8') as f:
                 for row in data:
                     time = functions.local_to_utc(row[0], time_zone)
                     t = float(time.timestamp()/60.0)
                     if int(BCCheck)==1: values = [str(t)] + [str(r) for r in row[1:]]
                     else: values = [str(t)] + [str(r) for r in row[1:-1]]
                     f.write('  '.join(values) + '\n')
-            return JSONResponse({"status": 'ok', "message": f"Source '{source_name}' saved successfully." + note, 
-                "lat": lat, "lon": lon}
-            )
+            _write_source_tim(path, source_name)
+            return JSONResponse({"status": 'ok', "message": f"Source '{source_name}' saved successfully." + note, "lat": lat, "lon": lon})
     except Exception as e: functions.error('/save_source', e)
+
+def _mdu_processes(input_dir: str, salinity=None, temperature=None) -> tuple[bool, bool]:
+    """(salinity on, temperature on) from the arguments or, when not given, from FlowFM.mdu (default: both on)."""
+    if salinity is None or temperature is None:
+        mdu, found = os.path.join(input_dir, 'FlowFM.mdu'), {}
+        if os.path.exists(mdu):
+            with open(mdu, 'r', encoding=functions.encoding_detect(mdu)) as f:
+                for line in f:
+                    m = re.match(r'^\s*(Salinity|Temperature)\s*=\s*([-\d.]+)', line)
+                    if m: found[m.group(1)] = m.group(2)
+        if salinity is None: salinity = found.get('Salinity', 1)
+        if temperature is None: temperature = found.get('Temperature', 1)
+    to_int = lambda v: int(float(v)) if str(v).strip() not in ('', 'None') else 0
+    return to_int(salinity) == 1, to_int(temperature) != 0
+
+def _write_source_tim(input_dir: str, source_name: str, salinity=None, temperature=None) -> None:
+    """<source>.tim for QUANTITY=discharge_salinity_temperature_sorsin. D-Flow FM reads the columns
+    time, discharge (m3/s), salinity (ppt) ONLY when Salinity = 1, temperature (degC) ONLY when Temperature > 0.
+    Writing all three with salinity off made D-Flow FM read the salinity (e.g. 0.02) as the water temperature."""
+    src_path = os.path.join(input_dir, f"{source_name}.src")
+    tim_path = os.path.join(input_dir, f"{source_name}.tim")
+    if not os.path.exists(src_path):                     # scenario saved before .src existed: its .tim has all columns
+        if not os.path.exists(tim_path): return
+        with open(tim_path, 'r', encoding=functions.encoding_detect(tim_path)) as f: lines = f.read().splitlines()
+        if not lines or len(lines[0].split()) != 4: return    # not the full table -> leave it as it is
+        shutil.copyfile(tim_path, src_path)
+    sal_on, temp_on = _mdu_processes(input_dir, salinity, temperature)
+    keep = [0, 1] + ([2] if sal_on else []) + ([3] if temp_on else [])
+    with open(src_path, 'r', encoding='utf-8') as f: rows = [ln.split() for ln in f if ln.strip()]
+    with open(tim_path, 'w', encoding='utf-8') as f:
+        for row in rows: f.write('  '.join(row[i] for i in keep if i < len(row)) + '\n')
+
+def sync_source_tims(input_dir: str, salinity=None, temperature=None) -> int:
+    """Rewrite the .tim of every source in FlowFM.ext for the current salinity / temperature switches."""
+    ext = os.path.join(input_dir, 'FlowFM.ext')
+    if not os.path.exists(ext): return 0
+    with open(ext, 'r', encoding=functions.encoding_detect(ext)) as f: content = f.read()
+    names = re.findall(r'QUANTITY=discharge_salinity_temperature_sorsin\s*\n\s*FILENAME=(.+?)\.pli', content)
+    for name in names: _write_source_tim(input_dir, name.strip(), salinity, temperature)
+    return len(names)
 
 # Save observations data to project
 @router.post("/save_obs")
@@ -634,6 +714,14 @@ def generate_mdu(user=Depends(functions.basic_auth), body: dict = Depends(functi
         path = os.path.normpath(os.path.join(project_path, 'FlowFM.mdu'))
         with open(path, 'w', encoding=functions.encoding_detect(path)) as file:
             file.write(file_content)
+        # Source .tim columns must match the processes switched on in this MDU
+        sync_source_tims(project_path, params.get('processes_salinity'), params.get('processes_temperature'))
+        # Remove the *_crs.pli files no longer used (cross-sections deleted or renamed); otherwise get_scenario
+        # would find them and show them again
+        crs_keep = str(params.get('crs_file') or '').strip().lower()
+        for fn in os.listdir(project_path):
+            if fn.lower().endswith('_crs.pli') and fn.lower() != crs_keep:
+                functions.safe_remove(os.path.join(project_path, fn))
         message = f"Scenario '{project_name}' is created/modified successfully!"
         warning = _datum_check(project_path, params.get('netNC_file', ''), params.get('initial_waterlevel', ''))
         if warning: message += f"\n\nWARNING:\n{warning}"

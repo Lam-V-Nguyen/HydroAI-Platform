@@ -65,6 +65,7 @@ const obj = {
     outputMap: $('write-map-file'), mapStart: $('map-output-start'), mapStop: $('map-output-end'),
     outputWQ: $('write-water-quality-file'), wqStart: $('water-quality-output-start'), wqStop: $('water-quality-output-end'),
     outputRestart: $('write-restart-file'), rstStart: $('restart-output-start'), rstStop: $('restart-output-end'),
+    processNote: $('process-note'), sourceProcessNote: $('source-process-note'), meteoProcessNote: $('meteo-process-note'),
 }
 
 setupTabs(document); projectOptions(); hydManager();
@@ -138,7 +139,36 @@ function assignOutput(target, start, end, startDate, stopDate){
     });
 }
 
+// What D-Flow FM (and WAQ) use with the current Salinity / Temperature switches (tab Other Parameters > Processes)
+function updateProcessUI() {
+    const sal = obj.salinity.checked, t = Number(obj.temperature.value);
+    const tem = t > 0, heat = t === 3 || t === 5;
+    // Initial conditions are only read when the process is switched on
+    obj.initSalinity.disabled = !sal; obj.initTemperature.disabled = !tem;
+    obj.initSalinity.title = sal ? '' : 'Not used: Salinity is switched off (Processes).';
+    obj.initTemperature.title = tem ? '' : 'Not used: Temperature is None (Processes).';
+    // Source file (*.tim): the salinity / temperature columns are left out when the process is off
+    obj.sourceTable.classList.toggle('col3-unused', !sal); obj.sourceTable.classList.toggle('col4-unused', !tem);
+    const unused = [!sal && 'Salinity', !tem && 'Temperature'].filter(Boolean);
+    obj.sourceProcessNote.textContent = unused.length ? `${unused.join(' and ')}: not used with the current ` +
+        `Processes (Other Parameters) and left out of the source file.` : '';
+    obj.sourceProcessNote.classList.toggle('warn', unused.length > 0);
+    // Meteo data (humidity, air temperature, cloud) only feed the heat-flux models
+    obj.meteoProcessNote.textContent = heat ? '' : 'Not used: meteorological data only affect the heat-flux models ' +
+        '(Temperature: Excess Temperature or Composite Model).';
+    obj.meteoProcessNote.classList.toggle('warn', !heat);
+    // WAQ reads temperature / salinity from the HYD output
+    const waq = [];
+    if (!tem) waq.push('- No temperature output: some WAQ models cannot run.');
+    if (!sal) waq.push('- No salinity output: some WAQ models cannot run.');
+    if (t > 0 && !heat) waq.push('- Transport only: no heat exchange with the air; the water temperature only changes by inflow and mixing.');
+    obj.processNote.textContent = waq.join('\n'); obj.processNote.classList.toggle('warn', waq.length > 0);
+}
+
 async function hydManager(){
+    obj.salinity.addEventListener('change', updateProcessUI);
+    obj.temperature.addEventListener('change', updateProcessUI);
+    updateProcessUI();
     const respond = await getProjectList();
     obj.projectName.style.pointerEvents = "auto";
     await projectRender(obj.projectName, obj.projectList, respond);
@@ -517,6 +547,7 @@ async function loadScenario(scenarioName){
     if (data.content.obsPointTable !== undefined && data.content.obsPointTable.length > 0) {
         fillTable(data.content.obsPointTable, obj.obsPointTable);
     } else { deleteTable(obj.obsPointTable); obj.obsPointAddRow.click(); }
+    obj.crossSectionName.value = data.content.crossSectionName || '';    // needed to save the cross-sections again
     if (data.content.crossSectionTable !== undefined && data.content.crossSectionTable.length > 0) {
         fillTable(data.content.crossSectionTable, obj.crossSectionTable); 
     } else { 
@@ -537,6 +568,17 @@ async function loadScenario(scenarioName){
     obj.initWaterLevel.value = data.content.initWaterLevel;
     obj.initSalinity.value = data.content.initSalinity;
     obj.initTemperature.value = data.content.initTemperature;
+    // Processes of the scenario (otherwise saving again switches salinity on and temperature to 'Composite')
+    if (data.content.processSalinity !== undefined) obj.salinity.checked = String(data.content.processSalinity).trim() === '1';
+    obj.temperature.querySelectorAll('option[data-extra]').forEach(o => o.remove());   // added for another scenario
+    if (data.content.processTemperature !== undefined) {
+        const t = String(parseInt(data.content.processTemperature, 10));
+        if (![...obj.temperature.options].some(o => o.value === t)) {   // not in the list: keep it instead of losing it
+            const opt = new Option(`${t} (from MDU, not in this list)`, t); opt.dataset.extra = '1'; obj.temperature.add(opt);
+        }
+        obj.temperature.value = t;
+    }
+    updateProcessUI();
     // Get source data if exist
     const src = await updateTable(obj.sourceRemoveTable, obj.sourceSelectorRemove, scenarioName);
     // Draw the scenario's objects on the map (same icons/styles as when creating them)

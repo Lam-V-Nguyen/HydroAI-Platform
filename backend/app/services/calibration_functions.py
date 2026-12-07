@@ -223,7 +223,7 @@ def initial_check(project_dir: str, project_name: str, measured_utc: pd.DataFram
             t_start = pd.Timestamp(t0).tz_convert(time_zone).floor("D")
             suggestions.append({"key": "TStart", "value": t_start.strftime("%Y-%m-%d %H:%M:%S"),
                 "note": "Start at the first observed profile (local time). Remove this row to keep the spin-up period."})
-        if init_t is None or abs(init_t - mean_t) > 0.3:
+        if init_t is None or abs(init_t - mean_t) > constants.INIT_TEMP_TOL:
             warns.append(f"InitialTemperature = {init_t}°C but the first observed profile averages {mean_t:.2f}°C "
                 f"(range {obs['min']:.2f} - {obs['max']:.2f}°C).")
             suggestions.append({"key": "InitialTemperature", "value": f"{mean_t:.2f}",
@@ -232,7 +232,7 @@ def initial_check(project_dir: str, project_name: str, measured_utc: pd.DataFram
             warns.append("The first observed profile is stratified (>1°C top-bottom): a uniform initial temperature "
                 "cannot represent it - use a 3D initial field (IniFieldFile) or a restart from a spin-up run.")
     else:
-        warns.append("No observation after the model start time – upload observations first.")
+        warns.append("No observation after the model start time - upload observations first.")
     if model["temperature_model"].split()[:1] != ['5']:
         warns.append(f"Temperature = {model['temperature_model']}: use 5 (composite heat flux model) for lakes.")
     if dtuser and dtuser > 3600:
@@ -1079,6 +1079,28 @@ def qc_message(removed: pd.DataFrame, total: int) -> str:
     if removed is None or removed.empty: return f"Observation QC: no outlier in {total} values."
     by = ", ".join(f"{n} {r}" for r, n in removed["reason"].value_counts().items())
     return f"Observation quality control (QC): {len(removed)} of {total} values removed ({by})."
+
+def series_outliers(obs_df: pd.DataFrame, depths: list, time_col: str = "Time", n_sigma: float = constants.QC_N_SIGMA):
+    """Second check, on the observation series that are compared (one value per profile and selected depth):
+    Hampel filter over the QC_SERIES_WINDOW nearest profiles. Catches isolated jumps the raw-data QC kept;
+    an event that lasts several profiles moves the median too and is kept.
+    Returns (obs_df with the outliers set to NaN, list of {Time, depth, temperature, reason})."""
+    out, flagged = obs_df.copy(), []
+    w = constants.QC_SERIES_WINDOW
+    for d in depths:
+        col = f"obs_{d}"
+        if col not in out: continue
+        s = pd.to_numeric(out[col], errors="coerce").dropna()
+        if len(s) < constants.QC_MIN_POINTS: continue
+        res = s - s.rolling(w, center=True, min_periods=constants.QC_MIN_POINTS).median()
+        mad = res.abs().rolling(w, center=True, min_periods=constants.QC_MIN_POINTS).median()
+        thr = np.maximum(n_sigma * 1.4826 * mad, constants.QC_MIN_DELTA_VERTICAL)
+        bad = s.index[(res.abs() > thr).fillna(False)]
+        for i in bad:
+            flagged.append({time_col: out.at[i, time_col], "depth": float(d),
+                "temperature": float(s.at[i]), "reason": "series spike"})
+        out.loc[bad, col] = np.nan
+    return out, flagged
 
 def score_depths(df_sim: pd.DataFrame, obs_df: pd.DataFrame, depths: list, time_col: str = "Time") -> list:
     out, sim = [], df_sim.copy()

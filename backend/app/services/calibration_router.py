@@ -246,9 +246,7 @@ async def start_sim_calibration(request: Request, user=Depends(functions.basic_a
         if not os.path.exists(os.path.join(sample_dir, "scenarios")):
             return JSONResponse({"status": "error", "message": f"Sampling directory not found. Please run resampling first."})
         scenario_dir = os.path.join(sample_dir, "scenarios")
-        list_sorted = sorted(
-            int(x) for x in os.listdir(scenario_dir) if x.isdigit() and os.path.isdir(os.path.join(scenario_dir, x))
-        )
+        list_sorted = sorted(int(x) for x in os.listdir(scenario_dir) if x.isdigit() and os.path.isdir(os.path.join(scenario_dir, x)))
         if not list_sorted:
             return JSONResponse({"status": "error", "message": "No simulation scenarios found."})
         all_ids = list(list_sorted)
@@ -311,7 +309,7 @@ async def calibration_log_full(project_name: str, log_file: str = Query(""), use
     log_path = os.path.normpath(os.path.join(log_dir, os.path.basename(log_file)))
     if not os.path.exists(log_path): return {"content": "", "offset": 0}
     offset = os.path.getsize(log_path)                                   # live tail continues from here
-    content = await run_in_threadpool(functions.read_log_tail, log_path)  # last 1 MB, off the event loop
+    content = await run_in_threadpool(functions.read_log_tail, log_path)
     return {"content": content, "offset": offset}
 
 @router.post("/check_calibration")
@@ -361,6 +359,7 @@ def evaluate_baseline_calibration(body: dict = Depends(functions.json_body), use
         depths = [x.strip() for x in str(body.get('depthSelection') or '').split(",") if x.strip()]
         measured, _, qc = calibration_functions.observations(body.get('obsData'), time_zone)
         obs_df = calibration_functions.split_temp_from_depth(measured, depths, time_col)
+        obs_df, _ = calibration_functions.series_outliers(obs_df, depths_selected, time_col)
         if obs_df.empty: return JSONResponse({"status": "error", "message": "No observation profiles for the selected depths."})
         obs_df[time_col] = pd.to_datetime(obs_df[time_col], utc=True)
         calibration_dir = os.path.join(PROJECT_ROOT, project_name, "calibration")
@@ -443,6 +442,7 @@ def summarize_calibration(body: dict = Depends(functions.json_body), user=Depend
         # Detect measurement periods
         measured_df = measured_df[(measured_df[time_col] >= t_start) & (measured_df[time_col] <= t_end)]
         obs_df = calibration_functions.split_temp_from_depth(measured_df, depths_selected, time_col)
+        obs_df, _ = calibration_functions.series_outliers(obs_df, depths_selected, time_col)
         if obs_df.empty:
             return JSONResponse({"status": "error", "message": "No observation profiles for the selected depths in the common period."})
         obs_path = os.path.join(calibration_dir, f'obs_{obs_station}.csv')
@@ -532,8 +532,7 @@ async def start_optimization_calibration(request: Request, user=Depends(function
                 complete = f'Simulation ({info["current"]}/{info["total"]}): {info["progress"]}% completed.'
                 return JSONResponse({"status": "running", "progress": info["progress"], "message": complete})
             processes[process_key] = {"progress": 0.0, "status": "running", "current": 0, "total": 0,
-                "message": "Preparing data for optimization...",
-            }
+                "message": "Preparing data for optimization..."}
         summary_df = pd.read_csv(correlation_path)
         # Remove old log
         log_dir = os.path.join(calibration_dir, "logs")
@@ -541,8 +540,7 @@ async def start_optimization_calibration(request: Request, user=Depends(function
         log_path = os.path.join(log_dir, body.get("logFile"))
         if os.path.exists(log_path): os.remove(log_path)
         _start_thread(f"surrogate:{process_key}", calibration_functions.surrogate_model, processes, 
-            process_key, summary_df, body.get("model"), calibration_dir, log_path
-        )
+            process_key, summary_df, body.get("model"), calibration_dir, log_path)
         return JSONResponse({"status": "ok", "message": f"Simulation {project_name} started"})
     except Exception as e: functions.error("/start_optimization_calibration", e)
 
@@ -684,6 +682,9 @@ def _comparison(body: dict, project_name: str, initial_project, initial_name: st
     if len(obs_df) == 0:
         return JSONResponse({"status": "error", "message": f"No observation found between: {start_obs} and {end_obs}"})
     obs_df = obs_df.reset_index(drop=True)
+    # Isolated jumps in the compared depth series: shown on the plot, not used in the metrics
+    obs_df, spikes = calibration_functions.series_outliers(obs_df, depths_selected, time_col)
+    if spikes: qc += f" Comparison: {len(spikes)} isolated jump(s) in the depth series not used."
     calibrated = calibration_functions.compare_run(calibration_functions.hyd_his(project_name), station, depths_selected,
         obs_df, t_start, t_end, time_col, time_zone)
     if calibrated is None:
@@ -702,11 +703,13 @@ def _comparison(body: dict, project_name: str, initial_project, initial_name: st
     # Values removed by the QC in the comparison period: plotted (grey x), not used in the metrics
     removed = removed[(removed[time_col] >= t_start) & (removed[time_col] <= t_end)].copy()
     removed[time_col] = functions.utc_to_local(removed[time_col], time_zone)
-    content = {
-        'sim': calibrated["sim"], 'depth': depths_selected, 'obs': obs_df.replace({np.nan: None}).to_dict(orient="records"),
+    spikes = pd.DataFrame(spikes, columns=[time_col, "depth", "temperature", "reason"])
+    if not spikes.empty: spikes[time_col] = functions.utc_to_local(spikes[time_col], time_zone)
+    content = {'sim': calibrated["sim"], 'depth': depths_selected, 'obs': obs_df.replace({np.nan: None}).to_dict(orient="records"),
         'metrics': calibrated["metrics"], 'station': station, "rmse": calibrated["rmse"], "merge": calibrated["merge"],
         "min_max": min_max, "project": body.get('projectName'), "initial": initial, "note": note,
-        "removed": removed.replace({np.nan: None}).to_dict(orient="records"), "qc": qc}
+        "removed": removed.replace({np.nan: None}).to_dict(orient="records"), "qc": qc,
+        "outliers": spikes.round({"temperature": 3}).replace({np.nan: None}).to_dict(orient="records")}
     return JSONResponse({"status": "ok", "content": content})
 
 @router.post("/comparison_plot")
@@ -736,7 +739,7 @@ async def finish_calibration(request: Request, user=Depends(functions.basic_auth
         project_new, _ = functions.project_definer(new_project, user, must_exist=False)
         checked = body.get('delete', False)
         old_dir, new_dir = os.path.join(PROJECT_ROOT, project_old), os.path.join(PROJECT_ROOT, project_new)
-        redis, lock = request.app.state.redis, redis.lock(f"{project_old}:copy_project", timeout=30)
+        redis = request.app.state.redis; lock = redis.lock(f"{project_old}:copy_project", timeout=30)
         async with lock:
             # Optional: auto-extend lock if deletion may take long
             extend_task = asyncio.create_task(functions.auto_extend(lock))

@@ -1,4 +1,5 @@
 import { getProjectList, jsonLoader, appendToLog } from "./commonFunctions.js";
+import { getLastTimeZone } from "./constant.js";
 
 const $ = (id) => document.getElementById(id);
 const obj = { 
@@ -64,7 +65,9 @@ async function hydComponents() {
         if (statusRes.status === "running") { alert("HYD simulation is running."); return; }
         const res = await jsonLoader('check_folder', {projectName: currentProject, folder: 'output', key: 'hyd'});
         if (res.status === "ok") { if (!confirm("Output exists. Re-run will overwrite it. Continue?")) return; }
-        const start = await jsonLoader('start_sim_hyd', { projectName: currentProject, log_file: logFile });
+        const start = await jsonLoader('start_sim_hyd', { 
+            projectName: currentProject, log_file: logFile, timeZone: getLastTimeZone() 
+        });
         if (!start || start.status === "error") { showStatus('error', start?.message || 'Could not start the HYD simulation.'); alert(start?.message || 'Could not start the HYD simulation.'); return; }
         showStatus('running', 'Preparing data for the HYD simulation...', 0);
         obj.infoArea.value = ''; lastOffsetHYD = 0; HYDRunning = true; setRunButton(true);

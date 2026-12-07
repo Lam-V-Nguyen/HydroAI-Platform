@@ -127,20 +127,20 @@ in an `async def` route.
 ```
 backend/
 ├─ app/
-│  ├─ main.py            FastAPI app, router registration, dev entry point
-│  ├─ config.py          settings from environment / .env, logging, lifespan (Redis, auth DB)
-│  └─ services/          routers (*_router.py) and their functions (*_functions.py, dashboard_*.py)
-├─ src/                  templates (MDU, BC, WAQ .inc), samples, thresholds, tooltips   (served at /src_backend)
-│  └─ lakes_database/    national lake + depth shapefiles  (NOT in git – see Requirements)
-├─ softs/                Delft3D FM, Wflow, WhiteboxTools binaries                    (NOT in git)
-├─ tools/manage_users.py user administration CLI
-├─ projects/             user projects                                                (created at runtime)
-├─ data/                 auth.sqlite3, logs/, .secret_key, lakes_cache/, run/          (created at runtime)
-├─ requirements.txt      runtime dependencies
+│  ├─ main.py                           FastAPI app, router registration, dev entry point
+│  ├─ config.py                         settings from environment / .env, logging, lifespan (Redis, auth DB)
+│  └─ services/                         routers (*_router.py) and their functions (*_functions.py, dashboard_*.py)
+├─ src/                                 templates (MDU, BC, WAQ .inc), samples, thresholds, tooltips   (served at /src_backend)
+│  └─ backend/src/lakes_database.zip    national lake + depth shapefiles  (NOT in git – see Requirements)
+├─ softs/                               Delft3D FM, Wflow, WhiteboxTools binaries                    (NOT in git)
+├─ tools/manage_users.py                user administration CLI
+├─ projects/                            user projects                                                (created at runtime)
+├─ data/                                auth.sqlite3, logs/, .secret_key, lakes_cache/, run/          (created at runtime)
+├─ requirements.txt                     runtime dependencies
 └─ requirements-dev.txt  + test tools (pytest)
 frontend/
-├─ dashboard.html        main page
-└─ src/                  htmls/ (tool pages), services/ (JS), styles/, images/, pdfs/ (served at /src_frontend)
+├─ dashboard.html                       main page
+└─ src/                                 htmls/ (tool pages), services/ (JS), styles/, images/, pdfs/ (served at /src_frontend)
 ```
 
 ---
@@ -156,7 +156,7 @@ frontend/
 | Delft3D FM / D-Water Quality | Windows binaries in `backend/softs/` (`DELFT_PATH`) |
 | Wflow | `backend/softs/wflow 1.0.2/` (`WFLOW_PATH`, Windows build) |
 | WhiteboxTools | `backend/softs/whitebox/` (`WHITEBOX_DIR`) |
-| Lake database | `backend/src/lakes_database/lakes.shp` and `depth.shp` (used by Grid Generation). Not in git; ask the maintainers. On first use the server converts them once into `backend/data/lakes_cache/` (`lakes.pkl`, `depth.pkl`, `lakes.json`, `lakes_name.json`), shared by all projects. After replacing the shapefiles, delete `backend/data/lakes_cache/`. |
+| Lake database | `backend/src/lakes_database.zip/lakes.shp` and `depth.shp` (used by Grid Generation). Not in git; ask the maintainers. On first use the server converts them once into `backend/data/lakes_cache/` (`lakes.pkl`, `depth.pkl`, `lakes.json`, `lakes_name.json`), shared by all projects. After replacing the shapefiles, delete `backend/data/lakes_cache/`. |
 | Reverse proxy (production) | Caddy or Nginx with HTTPS |
 | Browser | A recent Chrome, Edge or Firefox |
 
@@ -188,7 +188,7 @@ The server refuses to start without Redis. For a quick test without Redis set `R
 most modelling tools will then fail.
 
 Then place the solver binaries under `backend/softs/` and the lake database under
-`backend/src/lakes_database/`, as listed in [Requirements](#requirements).
+`backend/src/lakes_database.zip`, as listed in [Requirements](#requirements).
 
 ---
 
@@ -365,7 +365,7 @@ development only.
 5. Monitor `GET /health` (200 when healthy, 503 when Redis, the auth database or the disk has a problem).
    Logs rotate in `DATA_DIR/logs/app.log`.
 6. Back up `backend/projects/` and `backend/data/` (auth database and secret key). `backend/data/lakes_cache/`
-   is rebuilt automatically from `backend/src/lakes_database/` and does not need a backup.
+   is rebuilt automatically from `backend/src/lakes_database.zip` and does not need a backup.
 
 The upload limit must be set in the reverse proxy as well: the application checks `Content-Length`, which
 does not catch chunked uploads.
@@ -669,7 +669,7 @@ router there requires a signed-in user). If the route only reads results, add it
 | 403 *Cross-site request blocked* | The page was opened from an address not in `ALLOWED_ORIGINS` / `PUBLIC_URL`. |
 | 413 *Upload too large* | Raise `MAX_UPLOAD_MB` (and the proxy limit). |
 | A data-download tool fails immediately | The external service URL (`NVE_URL`, `MET_ProstAPI_URL`, …) is not set. |
-| Grid Generation shows no lakes | `backend/src/lakes_database/` is missing. |
+| Grid Generation shows no lakes | `backend/src/lakes_database.zip` is missing. |
 | Lake list is outdated after replacing the shapefiles | Delete `backend/data/lakes_cache/`; it is rebuilt on the next request. |
 | Runs stay *waiting* | All solver cores or the user's job slots are busy (`SOLVER_CORE_BUDGET`, `MAX_JOBS_PER_USER`). |
 | Extra layer greyed out | Hover it to see the reason (no HYD map with `ucx/ucy`, non-WGS84 grid, no Wflow output). |

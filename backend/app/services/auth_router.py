@@ -172,7 +172,7 @@ def auth_set_password(request: Request, body: dict = Depends(_json)):
 
 #  administration
 @router.get("/auth/admin/users")
-def admin_users():
+def admin_users(admin: str = Depends(require_admin)):
     users = store.list_users()
     for u in users: u["storage"] = storage.status(u["username"], u.get("role") == "admin")
     return _ok(users=users, mail_enabled=mailer.enabled(), roles=constants.ROLES, statuses=constants.STATUSES, default_quota_gb=USER_QUOTA_GB)
@@ -246,7 +246,7 @@ def admin_delete(request: Request, admin: str = Depends(require_admin), body: di
     return _ok(message="Account deleted. Project files are kept on the server.")
 
 @router.get("/auth/admin/audit")
-def admin_audit(limit: int = 200):
+def admin_audit(limit: int = 200, admin: str = Depends(require_admin)):
     with store.db() as con:
         rows = [dict(r) for r in con.execute("SELECT * FROM audit ORDER BY id DESC LIMIT ?", (min(limit, 2000),))]
     return _ok(events=rows, now=time.time())

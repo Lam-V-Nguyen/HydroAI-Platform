@@ -235,8 +235,6 @@ def require_admin(request: Request) -> str:
     if not user.is_admin: raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Administrator only")
     return user.username
 
-
-
 def context_label(label) -> str:
     """File-name safe label for a context file (Wflow scenario name, uploaded file name ...)."""
     label = _LABEL_BAD.sub("_", os.path.splitext(os.path.basename(str(label or "")))[0]).strip("._")
@@ -378,7 +376,7 @@ def _storage_guard(owner: str, username: str) -> None:
 # per-user view state of other people's projects
 def _viewer_of_other(project_path: str):
     """The signed-in user when `project_path` (relative to PROJECT_ROOT) is a sample project or a project shared
-    with them – i.e. not their own; None otherwise (own project, administrators on samples, no request)."""
+    with them - i.e. not their own; None otherwise (own project, administrators on samples, no request)."""
     req = _CURRENT_REQUEST.get()
     user = current_user(req) if req is not None else None
     if user is None or user.username == 'admin': return None
@@ -389,7 +387,7 @@ def _viewer_of_other(project_path: str):
 def user_config_path(project_path: str) -> str:
     """config.json that stores the selected WAQ scenario (+ scanned variables) of a project.
     Owners (and administrators on sample projects) use the project's own output/config/config.json. Anyone else
-    - sample or shared project – gets a private copy under DATA_DIR/user_state/<user>/, so choosing another WAQ
+    - sample or shared project - gets a private copy under DATA_DIR/user_state/<user>/, so choosing another WAQ
     scenario does not change what other users see. The copy starts from the project's current config."""
     base = os.path.join(PROJECT_ROOT, project_path, 'output', 'config', 'config.json')
     user = _viewer_of_other(project_path)
@@ -588,13 +586,12 @@ async def auto_extend(lock: Lock, interval: int = 10):
     except asyncio.CancelledError: pass
 
 def remove_readonly(func, path, excinfo):
-    # Change the readonly bit, but not the file contents
     os.chmod(path, stat.S_IWRITE)
     func(path)
 
 def append_log(log_path, text):
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
-    with open(log_path, "a", encoding="utf-8", errors="replace") as f:      # app logs are UTF-8 (no re-detection per line)
+    with open(log_path, "a", encoding="utf-8", errors="replace") as f:
         f.write(text.strip() + "\n")
         f.flush()
 
@@ -691,7 +688,7 @@ def source_in_grid(input_dir: str, lon, lat, min_depth=None):
     except Exception as e:
         return lon, lat, f"\n\nWARNING: the source could not be checked against the grid ({e})."
 
-# ---------- Sources: bed level per cell and snapping a source point into the grid ----------
+# Sources: bed level per cell and snapping a source point into the grid
 def grid_faces_info(ds: xr.Dataset) -> dict | None:
     """Faces of a UGRID net file: polygons, centres, bed level (D-Flow FM BedlevType=3: lowest edge level,
     edge level = mean of its 2 nodes) and the shoreline level (highest node level). Coordinates as in the file."""

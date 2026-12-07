@@ -81,13 +81,11 @@ def model_soil(model, soil_layers:list):
 def model_landuse(model, luc_fn, lulc_mapping_fn, lai_fn):
     # Setup land use maps: https://deltares.github.io/hydromt_wflow/stable/api/_generated/hydromt_wflow.WflowSbmModel.setup_lulcmaps.html
     model.setup_laimaps_from_lulc_mapping(lulc_fn=luc_fn, lai_mapping_fn=lai_fn)
-    lulc_variables = [
-        'landuse', 'vegetation_kext', 'land_manning_n', 'soil_compacted_fraction', 
+    lulc_variables = ['landuse', 'vegetation_kext', 'land_manning_n', 'soil_compacted_fraction', 
         'vegetation_root_depth', 'vegetation_leaf_storage', 'vegetation_wood_storage', 
         'land_water_fraction', 'vegetation_crop_factor', 'vegetation_feddes_alpha_h1', 
         'vegetation_feddes_h1', 'vegetation_feddes_h2', 'vegetation_feddes_h3_high', 
-        'vegetation_feddes_h3_low', 'vegetation_feddes_h4'
-    ]
+        'vegetation_feddes_h3_low', 'vegetation_feddes_h4']
     model.setup_lulcmaps(lulc_fn=luc_fn, lulc_mapping_fn=lulc_mapping_fn, lulc_vars=lulc_variables)
     return model
 

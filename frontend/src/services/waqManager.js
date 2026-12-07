@@ -152,7 +152,7 @@ async function projectOptions(){
         addRowToTable(obj.obsPointTable, ['Name', 'Latitude', 'Longitude']);
         addRowToTable(obj.loadsPointTable, ['Name', 'Latitude', 'Longitude']);
         deleteTable(obj.timeTable); 
-        addRowToTable(obj.timeTable, ['Time', 'Location', 'Substance', 'Value']);
+        addRowToTable(obj.timeTable, ['Time', 'Location', 'Substance', 'Load (g/s)']);
         drawWaqPoints();
         // Physical tab
         obj.physicalSelector.value = ''; obj.physicalName.value = ''; 
@@ -296,13 +296,13 @@ async function waqManager(){
     substanceChanger(obj.waqSelector, obj.microbialSelector, obj.microbialName, 'wq-microbial');
     // Add new row to table
     obj.timeTableAddRow.addEventListener('click', () => {
-        addRowToTable(obj.timeTable, ['YYYY-MM-DD HH:MM:SS', 'PointName', 'Substance', 'Value']);
+        addRowToTable(obj.timeTable, ['YYYY-MM-DD HH:MM:SS', 'PointName', 'Substance', 'Load (g/s)']);
     });
     // Delete table
     obj.removeTable.addEventListener('click', () => { 
         deleteTable(obj.timeTable); obj.timePreview.value = ''; 
         obj.timePreviewContainer.style.display = 'none';
-        addRowToTable(obj.timeTable, ['YYYY-MM-DD HH:MM:SS', 'PointName', 'Substance', 'Value']);
+        addRowToTable(obj.timeTable, ['YYYY-MM-DD HH:MM:SS', 'PointName', 'Substance', 'Load (g/s)']);
     });
     // Upload CSV
     obj.csvTable.addEventListener('click', () => { 

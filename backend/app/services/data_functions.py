@@ -16,6 +16,10 @@ from pyflwdir import dem
 from typing import Any, cast
 
 
+
+class RegnbygeError(Exception):
+    """Regnbyge.no could not deliver the data (timeout, HTTP error, ...) - not the same as 'no data'."""
+
 class Regnbyge():
     def __init__(self, name, secret, username, password) -> None:
         dotenv.load_dotenv()
@@ -141,11 +145,6 @@ class Regnbyge():
         data = data.drop_duplicates(subset=['id', 'timestamp']).sort_values(['id', 'timestamp']).reset_index(drop=True)
         data = data.astype(object).where(pd.notnull(data), None)
         return data, failed
-
-
-class RegnbygeError(Exception):
-    """Regnbyge.no could not deliver the data (timeout, HTTP error, ...) - not the same as 'no data'."""
-
 
 def regnbyge_result(df, failed, label, start, end):
     """Common message logic for plot/download: tells 'no data' apart from 'download failed'."""
@@ -377,10 +376,8 @@ def met_downloader(key:str, api_key:str, url:str, dir:str, processes:dict, key_p
                     obs = pd.json_normalize(stations['observations'])
                     if obs.empty: 
                         logger.info(f"  {element}: empty -> NaN"); continue
-                    result = pd.concat([
-                        stations[['sourceId', 'referenceTime']].reset_index(drop=True),
-                        obs.reset_index(drop=True)
-                    ], axis=1)
+                    result = pd.concat([stations[['sourceId', 'referenceTime']].reset_index(drop=True),
+                        obs.reset_index(drop=True)], axis=1)
                     result['Time'] = pd.to_datetime(stations['referenceTime'], utc=True)
                     result['stationId'], result['elementId'] = station_id, column
                     result = result[result["timeResolution"] == "PT1H"].copy()
@@ -550,8 +547,7 @@ def nve_downloader(key:str, api_key:str, url:str, dir:str, processes:dict, key_p
                 p = int(element)
                 if series is not None:
                     avail = series.get(p)
-                    if not avail:
-                        logger.info(f"  {column}: This station doesn't have this data -> Ignore"); continue
+                    if not avail: logger.info(f"  {column}: This station doesn't have this data -> Ignore"); continue
                     if interval not in avail:
                         logger.info(f"  {column}: doesn't has the solution {interval}; only {sorted(avail)} -> Ignore"); continue
                     t0, t1 = avail[interval]
@@ -565,9 +561,7 @@ def nve_downloader(key:str, api_key:str, url:str, dir:str, processes:dict, key_p
                     r = _nve_get(url, headers, params, logger)
                     if r.status_code in (401, 403):
                         logger.error(f"HydAPI rejects API key (HTTP {r.status_code}). Recheck NVE API key.")
-                        era5_function.set_status(
-                            processes, key_process, "failed", f"HydAPI rejects API key (HTTP {r.status_code}). Recheck NVE API key."
-                        )
+                        era5_function.set_status(processes, key_process, "failed", f"HydAPI rejects API key (HTTP {r.status_code}). Recheck NVE API key.")
                     if r.status_code != 200:
                         logger.warning(f"  {column}: HTTP {r.status_code} – {r.text[:300]}")
                     else:
@@ -576,8 +570,7 @@ def nve_downloader(key:str, api_key:str, url:str, dir:str, processes:dict, key_p
                             obs = s.get("observations") or []
                             if not obs: continue
                             o = pd.DataFrame(obs)
-                            frames.append(pd.DataFrame({
-                                "Time": pd.to_datetime(o["time"], utc=True), "stationId": sid,
+                            frames.append(pd.DataFrame({"Time": pd.to_datetime(o["time"], utc=True), "stationId": sid,
                                 column: pd.to_numeric(o["value"], errors="coerce")}))
                             got += len(o)
                     c0 = c1; era5_function.set_status(processes, key_process, "running", f"NVE: {sid} - {column}")
@@ -645,8 +638,7 @@ def dem_downloader(directory:str, key:str, resolution:int, boundary:gpd.GeoDataF
                 else:
                     dst_crs = CRS.from_user_input(target_crs)
                     transform, width, height = calculate_default_transform(
-                        src.crs, dst_crs, src.width, src.height, *src.bounds, resolution=resolution
-                    )
+                        src.crs, dst_crs, src.width, src.height, *src.bounds, resolution=resolution)
                     profile = src.profile.copy()
                     profile.update({'crs': dst_crs, 'transform': transform, 'width': width,
                         'height': height, 'compress': 'deflate'})
@@ -819,6 +811,23 @@ def _write_forcing_meta(meta_path:str, times_utc, time_zone:str, interval:str) -
     os.replace(tmp, meta_path)
     return meta
 
+TOA_COL = "TOA Radiation (W/m²)"                  # incoming solar radiation at the top of the atmosphere (ERA5 'tisr')
+LEGACY_TOA_COL = "Longwave Radiation (W/m²)"      # old (wrong) name of the same column
+
+def _resample_precip(precip: pd.Series, interval: str) -> pd.Series:
+    """Precipitation amounts (mm per record) on the new time step, keeping the total.
+    Coarser interval: amounts are summed. Finer interval: each amount is spread evenly over the steps it covers
+    (before, a daily 10 mm was copied to every hour -> 240 mm)."""
+    precip = precip.astype(float)
+    try: step_new = pd.Timedelta(pd.tseries.frequencies.to_offset(interval))
+    except (ValueError, TypeError): step_new = None                     # calendar intervals (1ME): only summing
+    step_data = precip.index.to_series().diff().median() if len(precip) > 1 else None
+    if step_new is None or step_data is None or pd.isna(step_data) or step_new >= step_data:
+        return precip.resample(interval).sum(min_count=1)
+    n = max(1, int(round(step_data / step_new)))
+    index = pd.date_range(precip.index[0].floor(step_new), precip.index[-1] + step_new * (n - 1), freq=step_new)
+    return (precip / n).reindex(index).ffill(limit=n - 1)
+
 def write_forcing(directory:str, start:str, end:str, time_zone:str, interval:str, df:pd.DataFrame):
     forcing_dir = os.path.normpath(os.path.join(directory, 'forcing'))
     raw_path = os.path.normpath(os.path.join(directory, 'raw', 'dtm_raw.tif'))
@@ -831,10 +840,7 @@ def write_forcing(directory:str, start:str, end:str, time_zone:str, interval:str
         # Keep the folder: weather_forcing.nc / .json are replaced only after the new file has been written,
         # so a failed upload never leaves the scenario without forcing (or with a .json that does not match the .nc)
         os.makedirs(forcing_dir, exist_ok=True)
-        forcing = {'start': start, 'end': end, 'interval': interval}
-        forcing_path = os.path.join(forcing_dir, 'forcing.json')
-        with open(forcing_path, 'w', encoding='utf-8', errors='ignore') as f:
-            json.dump(forcing, f)
+        df = df.rename(columns={LEGACY_TOA_COL: TOA_COL})    # tables saved before the column was renamed
         df = df.dropna(subset=['Time'])
         df['Time'] = functions.local_to_utc(df['Time'], time_zone)
         df["Time"] = pd.to_datetime(df["Time"], errors="coerce", utc=True)
@@ -854,7 +860,7 @@ def write_forcing(directory:str, start:str, end:str, time_zone:str, interval:str
         df = df.loc[(df.index >= t0) & (df.index <= t1)]
         if df.empty: return {"status": "error", "message": f"The CSV file has no data between {start} and {end}."}
         required_columns = ["Precipitation (mm)", "Temperature (°C)", "Shortwave Radiation (W/m²)",
-            "Longwave Radiation (W/m²)", "Wind Speed (m/s)", "Pressure (hPa)"]
+            TOA_COL, "Wind Speed (m/s)", "Pressure (hPa)"]
         missing_columns = [col for col in required_columns if col not in df.columns]
         if missing_columns: return {"status": "error", "message": f"Missing weather columns: {', '.join(missing_columns)}"}
         # Resampling
@@ -870,14 +876,15 @@ def write_forcing(directory:str, start:str, end:str, time_zone:str, interval:str
         if len(numeric_cols):
             resampled[numeric_cols] = resampled[numeric_cols].interpolate(method="time", limit_area="inside")
         if len(other_cols): resampled[other_cols] = resampled[other_cols].ffill()
-        # Restore precipitation using its separately aggregated values.
-        precip = None
-        if precip_col in df.columns: precip = df[precip_col].resample(interval).sum(min_count=1)
-        if precip is not None: resampled[precip_col] = precip.reindex(resampled.index)
-        df = resampled.ffill().bfill().reset_index()
+        # Precipitation is an amount per time step (mm), not a state: it is summed, never interpolated or copied
+        precip = _resample_precip(df[precip_col], interval)
+        if len(precip.index) > len(resampled.index):           # finer interval: the last record covers more steps
+            resampled = resampled.reindex(precip.index).ffill(); resampled.index.name = "Time"
+        resampled[precip_col] = precip.reindex(resampled.index).fillna(0.0)     # no record = no rain
+        df = resampled.ffill().bfill()          # fill the ends that interpolate(limit_area="inside") leaves empty
+        df.index.name = "Time"; df = df.reset_index()
         # Create forcing nc file
-        time = pd.to_datetime(df['Time'], utc=True).dt.tz_localize(None).to_numpy(dtype=np.datetime64)
-        datasets = {}
+        time, datasets = pd.to_datetime(df['Time'], utc=True).dt.tz_localize(None).to_numpy(dtype=np.datetime64), {}
         with rasterio.open(raw_path) as src:
             dem_array, crs = src.read(1), src.crs
             transform, nodata = src.transform, src.nodata
@@ -887,7 +894,7 @@ def write_forcing(directory:str, start:str, end:str, time_zone:str, interval:str
         chunksizes = (1, min(256, ny), min(256, nx))
         mask_da = da.from_array(mask_nan, chunks=cast(Any, chunksizes[1:]))
         forcing = {'precip': ['Precipitation (mm)', 'mm'], 'temp': ['Temperature (°C)', 'degC'],
-            'kin': ['Shortwave Radiation (W/m²)', 'W/m^2'], 'kout': ['Longwave Radiation (W/m²)', 'W/m^2'],
+            'kin': ['Shortwave Radiation (W/m²)', 'W/m^2'], 'kout': [TOA_COL, 'W/m^2'],     # De Bruin: kout = TOA radiation
             'wind': ['Wind Speed (m/s)', 'm/s'], 'press_msl': ['Pressure (hPa)', 'hPa']}
         for var, (col, unit) in forcing.items():
             values = df[col].to_numpy().astype(np.float32)
@@ -909,11 +916,9 @@ def write_forcing(directory:str, start:str, end:str, time_zone:str, interval:str
         ds_final["time"].encoding = {"units": "hours since 1900-01-01 00:00:00",
             "calendar": "proleptic_gregorian", "dtype": "int64",
             "zlib": True, "complevel": 4, "shuffle": True}
-        encoding = {
-            var: {"zlib": True, "complevel": 4, "shuffle": True, 
+        encoding = {var: {"zlib": True, "complevel": 4, "shuffle": True, 
                 "chunksizes": chunksizes, "_FillValue": -9999.0, "dtype": "float32"
-            } for var in ds_final.data_vars
-        }
+            } for var in ds_final.data_vars}
         ds_final = ds_final.chunk({"time": 1, "y": chunksizes[1], "x": chunksizes[2]})
         if os.path.exists(tmp_path): os.remove(tmp_path)
         ds_final.to_netcdf(tmp_path, engine='netcdf4', encoding=encoding)

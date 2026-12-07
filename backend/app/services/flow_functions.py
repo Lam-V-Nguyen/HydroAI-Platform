@@ -40,10 +40,8 @@ class StreamToLogger:
         if not self.log_path: return
         # Format exactly like logging.Formatter
         formatter = logging.Formatter("%(asctime)s - %(levelname)s - %(message)s")
-        record = logging.LogRecord(
-            name=self.logger.name, level=self.level, pathname="",
-            lineno=0, msg=progress, args=(), exc_info=None
-        )
+        record = logging.LogRecord(name=self.logger.name, level=self.level, pathname="",
+            lineno=0, msg=progress, args=(), exc_info=None)
         new_line = formatter.format(record)
         try:
             with open(self.log_path, "r+", encoding="utf-8") as f:
@@ -560,16 +558,14 @@ def hydro_creator(directory:str, dem_path:str, area_km2:float, logger:logging.Lo
         if os.path.exists(river_path): os.remove(river_path)
         gdf_auto.to_file(river_path, driver="GPKG")
         logger.warning(f"No uploaded river – generated {len(gdf_auto)} river segment(s) from DEM: {river_path}")
-    files_float = {
-        'elevtn.tif': [elevtn_array, nodata, np.float32],
+    files_float = {'elevtn.tif': [elevtn_array, nodata, np.float32],
         'flwdir.tif': [flwdir_array, constants.NODATA_FLWDR, np.uint8],
         'lndslp.tif': [slope_array, nodata, np.float32],
         'basins.tif': [basins_array, constants.NODATA_INT, np.int32],
         'uparea.tif': [uparea_out, nodata, np.float32],
         'strord.tif': [strord_array, constants.NODATA_INT, np.int16],
         'upgrid.tif': [upstream_array, constants.NODATA_INT, np.int32],
-        'rivwth.tif': [rivwth_array, nodata, np.float32]
-    }
+        'rivwth.tif': [rivwth_array, nodata, np.float32]}
     profile_writer = profile.copy()
     for file, array in files_float.items():
         profile_writer.update({'dtype': array[2]})
@@ -715,21 +711,17 @@ def _cleanup_model(model, logger=None):
                 try: 
                     data.close()
                     _log(f"Closed {attr}.data")
-                except Exception as e:
-                    _log(f"Error closing {attr}.data: {e}")
+                except Exception as e: _log(f"Error closing {attr}.data: {e}")
         try:
             dc = getattr(model, '_data_catalog', None)
-            if dc is not None and hasattr(dc, "close"):
-                dc.close()
+            if dc is not None and hasattr(dc, "close"): dc.close()
         except Exception: pass
         if hasattr(model, "_datasets"):
             try:
                 for ds in model._datasets.values():
-                    if hasattr(ds, "close"):
-                        ds.close()
+                    if hasattr(ds, "close"): ds.close()
             except Exception: pass
-    except Exception as e:
-        _log(f"Cleanup model error: {e}")
+    except Exception as e: _log(f"Cleanup model error: {e}")
     finally:
         try: del model
         except Exception: pass
@@ -876,8 +868,7 @@ def run_hydromt(project_name: str, flow_name:str, model_folder:str, log_path:str
             process = subprocess.Popen(
                 cmd, cwd=model_dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
                 encoding="utf-8", errors="replace",    # Wflow.jl prints UTF-8 (progress bar "█"); Windows would decode cp1252
-                env=env, **cpu_slots.popen_kwargs()
-            )
+                env=env, **cpu_slots.popen_kwargs())
             cpu_slots.solver_priority(process.pid); lease.attach(process.pid)
             if process.stdout is None: 
                 raise RuntimeError("stdout is not available; did you pass stdout=PIPE?")
@@ -960,8 +951,7 @@ def wflow_run(project_name:str, processes:dict, process_key:str, flow_name:str, 
                 dropped = prepare_hydromt(project_name, flow_name, model_folder, 
                     start, end, step, time_zone, data_lib, region, uparea,
                     resolution, soil_layers, params_input, params_output, log_path,
-                    lulc_function, lulc_mapping_fn, lai_fn, logger
-                )
+                    lulc_function, lulc_mapping_fn, lai_fn, logger)
                 if dropped: processes[process_key] = {"status": "failed", "message": dropped}
                 prepare_ok = True
                 # Check parameters
@@ -993,14 +983,12 @@ def wflow_run(project_name:str, processes:dict, process_key:str, flow_name:str, 
         if success_point is not None:
             processes[process_key] = { "status": "finished",
                 "message": f"\n\nProcess completed successfully with candidate '{success_point}'.\n"
-                    f"Total candidates tried: {len(candidate_results)}.",
-                "success_point": success_point, "results": candidate_results}
+                    f"Total candidates tried: {len(candidate_results)}.", "success_point": success_point, "results": candidate_results}
         else:
             n_failed = len(candidate_results)
             last_error = (candidate_results[-1].get("error", "Unknown error") if candidate_results else "No candidate was processed.")
             processes[process_key] = {"status": "failed", 
-                "message": f"All {n_failed} candidates failed. No valid model could be run.\n"f"Last error: {last_error}", 
-                "results": candidate_results}
+                "message": f"All {n_failed} candidates failed. No valid model could be run.\n"f"Last error: {last_error}", "results": candidate_results}
     except Exception as e: processes[process_key] = {"status": "failed", "message": str(e)}
     finally:
         try:

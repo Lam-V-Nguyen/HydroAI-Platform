@@ -155,7 +155,7 @@ def plot_station(body: dict = Depends(functions.json_body)):   # sync: the HTTP 
         start_utc = functions.local_to_utc(start, time_zone)
         end_utc = functions.local_to_utc(end, time_zone)
         if start_utc >= end_utc:
-            return JSONResponse({'status': 'error', 'message': "Error: 'Start time' must be earlier than 'End time'."})
+            return JSONResponse({'status': 'error', 'message': "'Start time' must be earlier than 'End time'."})
         obj = regnbyge(client_name, client_secret, client_username, client_password)
         df, failed = obj.get_Values(mode, id, start_utc, end_utc, interval)
         warning, err = regnbyge_result(df, failed, f"station '{name}'", start, end)
@@ -178,7 +178,7 @@ def download_station(body: dict = Depends(functions.json_body)):   # sync: the H
         start_utc = functions.local_to_utc(start, time_zone)
         end_utc = functions.local_to_utc(end, time_zone)
         if start_utc >= end_utc:
-            return JSONResponse({'status': 'error', 'message': "Error: 'Start time' must be earlier than 'End time'"})
+            return JSONResponse({'status': 'error', 'message': "'Start time' must be earlier than 'End time'"})
         obj = regnbyge(client_name, client_secret, client_username, client_password)
         df, failed = obj.get_Values(mode, id, start_utc, end_utc, download_interval)
         warning, err = regnbyge_result(df, failed, f"station id {id}", start, end)
@@ -398,11 +398,9 @@ async def stations_met(request: Request, user=Depends(functions.basic_auth)):
                 data = response.json()
                 df = pd.DataFrame(data["data"]).drop(columns=['@type'])
                 df['geometry'] = df['geometry'].apply(lambda x: x['coordinates'] if isinstance(x, dict) and 'coordinates' in x else None)
-                gdf = gpd.GeoDataFrame(
-                    df, geometry=gpd.points_from_xy(
+                gdf = gpd.GeoDataFrame(df, geometry=gpd.points_from_xy(
                         df['geometry'].apply(lambda x: x[0] if x else None), df['geometry'].apply(lambda x: x[1] if x else None)
-                    ), crs='EPSG:4326'
-                )
+                    ), crs='EPSG:4326')
                 gdf = gdf.dropna(subset=['geometry'], how='any')
                 if gdf.empty: return None
                 return {'length': len(gdf), 'point': functions.clean_json_value(json.loads(gdf.to_json()))}
@@ -502,7 +500,7 @@ async def stations_nve(request: Request, user=Depends(functions.basic_auth)):
             if key_process in processes and processes[key_process]["status"] == "running":
                 return JSONResponse({"status": "running", "message": 'Data downloading in progress.'})
             headers = {"X-API-Key": client_name, "Accept": "application/json"}
-            def _fetch():                                 # download + parse + GeoJSON: worker thread
+            def _fetch():
                 response = requests.get(url, headers=headers, timeout=30); response.raise_for_status()
                 df = pd.DataFrame(response.json()["data"])
                 gdf = gpd.GeoDataFrame(df, geometry=gpd.points_from_xy(x=df['longitude'], y=df['latitude']), crs='EPSG:4326')
@@ -532,9 +530,8 @@ async def download_nve(request: Request, user=Depends(functions.basic_auth)):
         processes[key_process] = {"status": "running", "message": "Preparing NVE data download...", "started_at": now, "heartbeat": now}
         _start_job(key_process, data_functions.nve_downloader,
             (key, api_key, url, dir, processes, key_process, ids,
-                columns, variables, interval, start, end, time_zone, 
-                body.get('logFile'), bool(body.get('waterTemp', False))
-            ))
+            columns, variables, interval, start, end, time_zone, 
+            body.get('logFile'), bool(body.get('waterTemp', False))))
     return JSONResponse({"status": "ok", "message": "Weather downloading started"})
 
 @router.post("/download_met")
@@ -555,8 +552,7 @@ async def download_met(request: Request, user=Depends(functions.basic_auth)):
             "started_at": now, "heartbeat": now}
         _start_job(key_process, data_functions.met_downloader,
             (key, api_key, url, dir, processes, key_process, ids, columns,
-                variables, start, end, time_zone, body.get('logFile')
-            ))
+            variables, start, end, time_zone, body.get('logFile')))
     return JSONResponse({"status": "ok", "message": "Weather downloading started"})
 
 @router.post("/download_dem")
@@ -652,8 +648,7 @@ async def start_download_soil(request: Request, user=Depends(functions.basic_aut
         processes[key_process] = {"status": "running", "message": "Preparing soil data download ...",
             "started_at": now, "heartbeat": now}
         _start_job(key_process, flow_functions.soil_downloader,
-            (project_name, processes, key_process, flow_name, soil_source, water_area, terrain_path, catchment_path, body.get('logFile'))
-        )
+            (project_name, processes, key_process, flow_name, soil_source, water_area, terrain_path, catchment_path, body.get('logFile')))
     return JSONResponse({'status': 'ok', 'message': "Soil downloading started."})
 
 @router.post("/start_download_weather")
@@ -678,8 +673,7 @@ async def start_download_weather(request: Request, user=Depends(functions.basic_
         start, end, flow_name = body.get('start'), body.get('end'), body.get('flowName')
         time_zone, log_file = body.get('timeZone'), body.get('logFile')
         _start_job(key_process, flow_functions.weather_downloader,
-            (project_name, flow_name, processes, key_process, source, api_key, start, end, time_zone, log_file)
-        )
+            (project_name, flow_name, processes, key_process, source, api_key, start, end, time_zone, log_file))
     return JSONResponse({"status": "ok", "message": "Weather downloading started."})
 
 @router.post("/cancel_download_weather")
@@ -745,7 +739,6 @@ async def wflow_model(request: Request, user=Depends(functions.basic_auth)):
                     (project_name, processes, key_process, flow_name, wflow_model, df, src_crs,
                         start, end, step, time_zone, data_lib, resolution, soil_layers,
                         params_input, params_output, lulc_fn, lulc_mapping, lai_fn, body.get('logFile')
-                    ), daemon=False, job=(user, "wflow", key_process)
-                )
+                    ), daemon=False, job=(user, "wflow", key_process))
                 return JSONResponse({"status": "ok", "message": "Model run started."})
     except Exception as e: functions.error('/wflow_model', e)

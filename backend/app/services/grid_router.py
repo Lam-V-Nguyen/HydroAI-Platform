@@ -37,8 +37,9 @@ def init_lakes(request: Request, body: dict = Depends(functions.json_body), user
         with open(lake_json, 'r', encoding='utf-8') as f:
             result = json.load(f)
         return JSONResponse({'content': result, 'status': 'ok'})
+    except grid_functions.GridError as e: return JSONResponse({'status': 'error', 'message': str(e)})   # no lake database
     except Exception as e: functions.error('/init_lakes', e)
-    
+
 @router.post("/load_lakes")
 def load_lakes(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
@@ -65,13 +66,15 @@ def load_lakes(request: Request, body: dict = Depends(functions.json_body), user
         contents = {'lake': json.loads(lake_data.to_json()), 
             'depth': json.loads(depth_data.to_json()) if depth_data is not None else None}
         return JSONResponse({'content': contents})
+    except grid_functions.GridError as e: return JSONResponse({'status': 'error', 'message': str(e)})
     except Exception as e: functions.error('/load_lakes', e)
 
 @router.post("/search_lake")
 def search_lake(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     project_name, _ = functions.project_definer(body.get('projectName'), user)
     project_cache = request.app.state.project_cache.setdefault(project_name,{})
-    _, lake_name_path = grid_functions.lake_generation(project_cache)
+    try: _, lake_name_path = grid_functions.lake_generation(project_cache)
+    except grid_functions.GridError as e: return JSONResponse({'status': 'error', 'message': str(e)})
     with open(lake_name_path, 'r', encoding='utf-8') as f:
         data = json.load(f)
     name = body.get('name')
@@ -141,9 +144,7 @@ def vertex_refiner(body: dict = Depends(functions.json_body)):
         point = gpd.GeoDataFrame(vertices, geometry="geometry", crs="EPSG:4326")
         poly_new = Polygon([(p.x, p.y) for p in point['geometry'].values])
         lake_db = gpd.GeoDataFrame(geometry=[poly_new], crs="EPSG:4326")
-        return JSONResponse({'content': {
-            "polygon": json.loads(lake_db.to_json()), "point": json.loads(point.to_json())
-        }})
+        return JSONResponse({'content': {"polygon": json.loads(lake_db.to_json()), "point": json.loads(point.to_json())}})
     except Exception as e: functions.error('/vertex_refiner', e)
 
 @router.post("/vertex_mover")
@@ -193,9 +194,7 @@ async def grid_creator(request: Request, user=Depends(functions.basic_auth)):
         if points.ndim != 2 or points.shape[1] != 2 or points.shape[0] < 3:
             return JSONResponse({"status": "error", "message": "Polygon must have at least 3 vertexes."})
         try:
-            mk, grid_uds, content, mk_crs = await run_in_threadpool(
-                grid_functions.grid_creator_sync, points, body.get('levelValue')
-            )
+            mk, grid_uds, content, mk_crs = await run_in_threadpool(grid_functions.grid_creator_sync, points, body.get('levelValue'))
         except grid_functions.GridError as e:
             return JSONResponse({"status": "error", "message": str(e)})
         project_cache['grid_uds'], project_cache['mk'], project_cache['mk_crs'] = grid_uds, mk, mk_crs
@@ -239,10 +238,8 @@ def grid_quality_check(request: Request, body: dict = Depends(functions.json_bod
         point_data, depth_values = body.get('gridPoints'), []
         if point_data and point_data.get('type'):
             features = point_data['features'] if point_data['type'] == 'FeatureCollection' else [point_data]
-            depth_values = [
-                next((v for k, v in (f.get('properties') or {}).items() if k.lower() == 'depth'), None)
-                for f in features
-            ]
+            depth_values = [next((v for k, v in (f.get('properties') or {}).items() if k.lower() == 'depth'), None)
+                for f in features]
             depth_values = pd.to_numeric(pd.Series(depth_values, dtype=object), errors='coerce').to_numpy(dtype=float)
         depth = grid_functions.check_depth_values(depth_values)
         if not depth["has_depth"]:
@@ -292,12 +289,10 @@ async def start_grid_optimization(request: Request, user=Depends(functions.basic
         redis, process_key = request.app.state.redis, f"{project_name}:grid_optimization"
         cache_root = request.app.state.project_cache
         if not isinstance(cache_root, dict):
-            cache_root = {}
-            request.app.state.project_cache = cache_root
+            cache_root = {}; request.app.state.project_cache = cache_root
         project_cache = cache_root.get(project_name)
         if not isinstance(project_cache, dict):
-            project_cache = {}
-            cache_root[project_name] = project_cache
+            project_cache = {}; cache_root[project_name] = project_cache
         lock = redis.lock(process_key, timeout=1000, blocking_timeout=10)
         async with lock:
             info = processes.get(process_key)
@@ -341,8 +336,7 @@ async def start_grid_optimization(request: Request, user=Depends(functions.basic
             processes[process_key] = {"status": "running", "progress": 0.0, "history": [], "grid": None,
                 "message": 'Preparing data for optimization ...', "stop": False}
             threading.Thread(target=grid_functions.run_grid_optimization, name=f"grid-opt:{process_key}", daemon=True,
-                args=(processes, process_key, iterations, polygon, params, project_cache, utm_crs_str)
-            ).start()
+                args=(processes, process_key, iterations, polygon, params, project_cache, utm_crs_str)).start()
         return JSONResponse({"status": "ok", "message": f"Grid optimization started."})
     except Exception as e: functions.error('/start_grid_optimization', e)
 
@@ -396,8 +390,7 @@ async def start_local_optimization(request: Request, user=Depends(functions.basi
             processes[process_key] = {"status": "running", "progress": 0.0, "history": [], "grid": None,
                 "message": 'Preparing the local optimization ...', "stop": False, "before": {"zone": {}, "grid": {}}}
             threading.Thread(target=grid_functions.run_local_optimization, name=f"grid-local:{process_key}", daemon=True,
-                args=(processes, process_key, iterations, areas, band_cells, space, project_cache)
-            ).start()
+                args=(processes, process_key, iterations, areas, band_cells, space, project_cache)).start()
         return JSONResponse({"status": "ok", "message": "Local optimization started."})
     except Exception as e: functions.error('/start_local_optimization', e)
 
@@ -478,8 +471,7 @@ def grid_saver(request: Request, body: dict = Depends(functions.json_body), user
         if not point_data or not point_data.get('type'):
             return JSONResponse({"status": "error", "message": "No interpolated grid points. Generate and interpolate the grid first."})
         points = gpd.GeoDataFrame.from_features(
-            point_data['features'] if point_data['type'] == 'FeatureCollection' else [point_data], crs="EPSG:4326"
-        )
+            point_data['features'] if point_data['type'] == 'FeatureCollection' else [point_data], crs="EPSG:4326")
         points['lat'], points['lon'] = points.geometry.y, points.geometry.x
         project_cache = request.app.state.project_cache.get(project_name)
         if not project_cache: 

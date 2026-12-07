@@ -40,8 +40,7 @@ class User:
     def public(self) -> dict:
         return {"username": self.username, "email": self.email, "full_name": self.full_name,
             "organisation": self.organisation, "role": self.role, "status": self.status,
-            "created_at": self.created_at, "last_login": self.last_login
-        }
+            "created_at": self.created_at, "last_login": self.last_login}
 
     @property
     def is_admin(self) -> bool: return self.role == "admin"

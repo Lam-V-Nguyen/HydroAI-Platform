@@ -414,11 +414,12 @@
                                         style="max-width: 250px; margin-left: 10px; margin-top: -10px;">Save Data to netcdf (*.nc)
                                     </button>
                                 </div>
-                                <div class="table-container" id="weather-table" style="margin-top: -5px;">  
+                                <div class="table-container" id="weather-table" style="margin-top: -20px;">  
                                     <table class="attributes-table">
                                         <thead> <tr>
                                             <th>Time</th><th>Precipitation (mm)</th><th>Temperature (°C)</th>
-                                            <th>Shortwave Radiation (W/m²)</th><th>Longwave Radiation (W/m²)</th>
+                                            <th>Shortwave Radiation (W/m²)</th>
+                                            <th title="Incoming solar radiation at the top of the atmosphere (ERA5 'tisr'); used with the shortwave radiation by the De Bruin PET method">TOA Radiation (W/m²)</th>
                                             <th>Wind Speed (m/s)</th><th>Pressure (hPa)</th>
                                         </tr></thead>
                                         <tbody><tr>
@@ -426,7 +427,7 @@
                                             <td><input type="text" placeholder="Precipitation"></td>
                                             <td><input type="text" placeholder="Temperature"></td>
                                             <td><input type="text" placeholder="Shortwave Radiation"></td>
-                                            <td><input type="text" placeholder="Longwave Radiation"></td>
+                                            <td><input type="text" placeholder="TOA Radiation"></td>
                                             <td><input type="text" placeholder="Wind Speed"></td>
                                             <td><input type="text" placeholder="Pressure"></td>
                                         </tr></tbody>
