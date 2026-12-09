@@ -17,7 +17,7 @@ hydComponents();
 async function hydComponents() {
     const respond = await getProjectList('', 'input');
     if (respond.length === 0) { obj.scenarioSelector.innerHTML = `<option value="">--- No projects found ---</option>`; return; }
-    const options = respond.map(name => `<option value="${name}">${name}</option>`).join('');
+    const options = respond.map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('');
     const defaultOption = `<option value="" selected>--- No selected ---</option>`;
     obj.scenarioSelector.innerHTML = defaultOption + options; obj.showCheckbox.checked = false;
     obj.showCheckbox.addEventListener('change', (e) => { 

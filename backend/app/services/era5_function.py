@@ -188,8 +188,7 @@ def open_download(path, extract_dir, processes, key_process, logger=None):
     if zipfile.is_zipfile(path):
         shutil.rmtree(path, ignore_errors=True)
         os.makedirs(extract_dir, exist_ok=True)
-        with zipfile.ZipFile(path) as zf:
-            zf.extractall(extract_dir)
+        functions.safe_extract(path, extract_dir)
         nc_files = sorted(glob.glob(os.path.join(extract_dir, "**", "*.nc"), recursive=True))
     else: nc_files = [path]
     if not nc_files:

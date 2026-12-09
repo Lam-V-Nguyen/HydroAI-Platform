@@ -24,7 +24,7 @@ from scipy.spatial import KDTree
 import numpy as np, pandas as pd, xarray as xr
 import rasterio, geopandas as gpd
 from netCDF4 import Dataset, date2num
-from services import era5_function, flow_functions, constants
+from services import era5_function, flow_functions, constants, functions
 from dask import delayed, compute
 
 try: HAS_DASK = True
@@ -293,7 +293,7 @@ def _read_single_var(path, short):
 def _unpack(part_path):
     if not zipfile.is_zipfile(part_path): return part_path
     xdir = part_path + "_x"; shutil.rmtree(xdir, ignore_errors=True); os.makedirs(xdir)
-    with zipfile.ZipFile(part_path) as zf: zf.extractall(xdir)
+    functions.safe_extract(part_path, xdir)
     ncs = sorted(glob.glob(os.path.join(xdir, "**", "*.nc"), recursive=True))
     if len(ncs) != 1: raise era5_function.ERA5Error(f"Expected 1 NetCDF in archive, found {len(ncs)}")
     return ncs[0]

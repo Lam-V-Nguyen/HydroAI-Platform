@@ -54,27 +54,44 @@ export function pdfOpener(pdfName=null) {
 }
 
 export async function projectRender(objectInput, objectList, fullList) {
+    // The list is moved to <body> and placed with position: fixed next to the input, so no parent with
+    // overflow: hidden / backdrop-filter (tile, tab) can cut it off. It opens upwards when there is more room above.
+    const place = () => {
+        const r = objectInput.getBoundingClientRect(), gap = 4, margin = 8;
+        const below = window.innerHeight - r.bottom - gap - margin, above = r.top - gap - margin;
+        const up = below < 160 && above > below;
+        Object.assign(objectList.style, {
+            position: 'fixed', zIndex: '10000', overflowY: 'auto', boxSizing: 'border-box',
+            left: `${r.left}px`, width: `${r.width}px`, right: 'auto',
+            top: up ? 'auto' : `${r.bottom + gap}px`, bottom: up ? `${window.innerHeight - r.top + gap}px` : 'auto',
+            maxHeight: `${Math.max(120, Math.min(320, up ? above : below))}px`,
+        });
+    };
+    const show = () => {
+        if (objectList.parentNode !== document.body) document.body.appendChild(objectList);
+        objectList.classList.add('floating'); objectList.style.display = 'block'; place();
+    };
+    const hide = () => { objectList.style.display = 'none'; };
+    const onMove = () => { if (objectList.style.display === 'block') place(); };
+    window.addEventListener('resize', onMove); window.addEventListener('scroll', onMove, true);
+    objectList.addEventListener('mousedown', (e) => e.preventDefault());   // keep focus: scrollbar drag does not close it
     // Update project list
     objectInput.addEventListener('input', (e) => { 
         const value = e.target.value.trim();
-        if (fullList.length === 0) { objectList.style.display = "none"; return; }
+        if (fullList.length === 0) { hide(); return; }
         objectList.innerHTML = "";
         const filtered = fullList.filter(p => p.toLowerCase().includes(value.toLowerCase()));
-        if (filtered.length === 0) { objectList.style.display = "none"; return; }
+        if (filtered.length === 0) { hide(); return; }
         filtered.forEach(p => {
             const li = document.createElement("li");
             li.textContent = p;
-            li.addEventListener('mousedown', () => { 
-                objectInput.value = p; objectList.style.display = "none";
-            });
+            li.addEventListener('mousedown', () => { objectInput.value = p; hide(); });
             objectList.appendChild(li);
         });
-        objectList.style.display = filtered.length > 0 ? "block": "none";
+        show();
     });
     objectInput.addEventListener('click', async () => {
         objectInput.dispatchEvent(new Event('input'));
     });
-    objectInput.addEventListener('blur', () => { 
-        setTimeout(() => { objectList.style.display = "none"; }, 100);
-    });
+    objectInput.addEventListener('blur', () => { setTimeout(hide, 100); });
 }

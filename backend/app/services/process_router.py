@@ -40,7 +40,7 @@ def upload_data(file: UploadFile = File(...), projectName: str = Form(...),
     elif (type == 'gis'): save_dir = os.path.normpath(os.path.join(PROJECT_ROOT, project_name, "GIS"))
     else: return JSONResponse({"status": "error", "message": f"Invalid upload type: {type!r}"}, status_code=400)
     if not os.path.exists(save_dir): os.makedirs(save_dir)
-    file_path = os.path.normpath(os.path.join(save_dir, fileName))
+    file_path = functions.safe_join(save_dir, fileName)
     try:
         if os.path.exists(file_path):
             return JSONResponse({"status": "error", "message": f"File '{fileName}' already exists."})
@@ -57,8 +57,10 @@ def upload_data(file: UploadFile = File(...), projectName: str = Form(...),
         if (file_path.endswith('.zip')):
             if not os.path.exists(temp_dir): os.makedirs(temp_dir)
             else: shutil.rmtree(temp_dir)
-            with zipfile.ZipFile(file_path, 'r') as zip_ref:
-                zip_ref.extractall(temp_dir)
+            try: functions.safe_extract(file_path, temp_dir)
+            except (functions.UnsafeArchive, zipfile.BadZipFile) as e:
+                functions.safe_remove(file_path); shutil.rmtree(temp_dir, ignore_errors=True)
+                return JSONResponse({"status": "error", "message": f"Zip file refused: {e}"}, status_code=400)
             files = os.listdir(temp_dir)
             if (len(files) == 1 and os.path.isdir(os.path.normpath(os.path.join(temp_dir, files[0])))):
                 temp_dir = os.path.normpath(os.path.join(temp_dir, files[0]))

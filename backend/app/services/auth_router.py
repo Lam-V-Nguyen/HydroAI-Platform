@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi import HTTPException
 from config import (PROJECT_ROOT, COOKIE_NAME, COOKIE_SECURE, SESSION_HOURS, SESSION_MAX_DAYS, 
     PUBLIC_URL, SOURCE_FRONTEND, INVITE_HOURS, RESET_HOURS, SELF_REGISTRATION, ADMIN_EMAILS, USER_QUOTA_GB,
-    DEFAULT_ROLE, SUPPORT_CONTACT, ROLE_UPGRADE_HINT)
+    DEFAULT_ROLE, SUPPORT_CONTACT, ROLE_UPGRADE_HINT, REGISTER_PER_HOUR, FORGOT_PER_HOUR)
 from services import auth_store as store, mailer, constants, storage
 from services.functions import current_user, require_admin, split_project_ref, SHARE_SEP, PUBLIC_OWNER
 
@@ -122,6 +122,8 @@ def auth_request_access(request: Request, body: dict = Depends(_json)):
     if not SELF_REGISTRATION: return _fail("Self-registration is disabled. Contact the administrator.", 403)
     if (body.get("website") or "").strip(): return _ok(message="Request received.")          # bot trap (hidden field)
     try:
+        if store.rate_limited([f"reg-ip:{_ip(request)}"], REGISTER_PER_HOUR):
+            return _fail("Too many access requests from this network. Try again later.", 429)
         if not store.check_email(body.get("email")): raise store.AuthError("E-mail is required")
         if not body.get("password"): raise store.AuthError("Choose a password")
         user = store.create_user(body.get("username", ""), email=body.get("email"), password=body.get("password"),
@@ -140,6 +142,8 @@ def auth_request_access(request: Request, body: dict = Depends(_json)):
 
 @router.post("/auth/forgot")
 def auth_forgot(request: Request, body: dict = Depends(_json)):
+    if store.rate_limited([f"forgot-ip:{_ip(request)}", f"forgot-u:{who}"], FORGOT_PER_HOUR):
+        return _ok(message="If the account exists and has an e-mail address, a reset link has been sent.")
     who = (body.get("email") or body.get("username") or "").strip().lower()
     user = store.get_user_by_email(who) or store.get_user(who)
     # Always the same answer: never reveal whether an account exists

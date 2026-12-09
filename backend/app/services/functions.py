@@ -36,6 +36,19 @@ PUBLIC_OWNER = "public"  # sample projects: "public:<name>" -> PROJECT_ROOT/<nam
 _LABEL_BAD = re.compile(r"[^A-Za-z0-9_.\-]+")
 
 
+def safe_join(base: str, *parts) -> str:
+    """os.path.join that refuses to leave `base` (403)."""
+    base_real = os.path.realpath(base)
+    target = os.path.realpath(os.path.join(base_real, *[str(p) for p in parts]))
+    if os.path.commonpath([base_real, target]) != base_real:
+        raise HTTPException(status_code=403, detail="Path not allowed")
+    return target
+
+class UnsafeArchive(ValueError): ...
+
+def safe_extract(zip_path, dest, max_mb=MAX_UNZIP_MB, max_files=MAX_UNZIP_FILES) -> list[str]:
+    ...
+
 def path_lock(path: str) -> "threading.RLock":
     """One re-entrant lock per file / folder: requests that write the same output run one after the other
     (they used to be serialised by blocking the event loop; in worker threads they would overwrite each other)."""
@@ -146,7 +159,8 @@ def current_user(request: Request):
 # Many routes join user-supplied names (fileName, flowName, folder, logFile, waqName, mapPath …) onto project paths.
 # Instead of checking each route, basic_auth (run for every protected route) rejects any such value that could leave
 # the project folder: a '..' segment, an absolute path / drive letter, or a NUL byte. Sub-folders ('flows/x') stay allowed.
-_PATH_KEY = re.compile(r"(name|file|folder|path|dir|type|key)$", re.I)     # e.g. keyType / key are folder names too
+_PATH_KEY = re.compile(r"(name|file|folder|path|dir|type|key|project|model|models|scenario|station|catchment|mdu|forcing"
+    r"|output|calibration|source|layer|soil|dtm|grid|flow|var|kind)$", re.I)
 _SKIP_KEYS = {"projectname", "oldname", "newname", "oldproject", "newproject", "username", "full_name", "fullname"}
 
 def _unsafe_path_value(v: str) -> bool:

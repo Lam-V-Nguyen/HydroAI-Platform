@@ -190,7 +190,10 @@ def too_many_fails(username: str, ip: str) -> bool:
     with db() as con:
         nu = con.execute("SELECT COUNT(*) FROM login_fails WHERE key = ? AND at > ?", (f"u:{username.lower()}", since)).fetchone()[0]
         ni = con.execute("SELECT COUNT(*) FROM login_fails WHERE key = ? AND at > ?", (f"ip:{ip}", since)).fetchone()[0]
-    return nu >= LOGIN_MAX_FAILS or ni >= LOGIN_MAX_FAILS * 4
+        nui, nu, ni = n(f"ui:{u}|{ip}"), n(f"u:{u}"), n(f"ip:{ip}")
+    return nui >= LOGIN_MAX_FAILS or ni >= LOGIN_MAX_FAILS * 4 or nu >= LOGIN_MAX_FAILS * 4
+
+def rate_limited(keys: list[str], limit: int, window_s: int = 3600) -> bool: ...
 
 def record_fail(username: str, ip: str):
     with db() as con:

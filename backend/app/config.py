@@ -79,13 +79,15 @@ INVITE_HOURS = int(_env("INVITE_HOURS", "72"))
 RESET_HOURS = int(_env("RESET_HOURS", "2"))
 LOGIN_MAX_FAILS = int(_env("LOGIN_MAX_FAILS", "5"))        # N failures within 15 min -> locked for 15 min
 MAX_UPLOAD_MB = int(_env("MAX_UPLOAD_MB", "200"))
+FORGOT_PER_HOUR = int(_env("FORGOT_PER_HOUR", "5"))
+REGISTER_PER_HOUR = int(_env("REGISTER_PER_HOUR", "3"))
 _origins = [o.strip().rstrip("/") for o in (_env("ALLOWED_ORIGINS", "") or "").split(",") if o.strip()]
 ALLOWED_ORIGINS = _origins or ([PUBLIC_URL] if IS_PROD else [PUBLIC_URL, "http://localhost:8000", "http://127.0.0.1:8000"])
 _hosts = [h.strip() for h in (_env("ALLOWED_HOSTS", "") or "").split(",") if h.strip()]
 ALLOWED_HOSTS = _hosts or ([urlparse(PUBLIC_URL).hostname, "localhost", "127.0.0.1"] if IS_PROD else ["*"])
 # Send error details to the browser? (production: generic message + error id only; details go to the log)
 SHOW_ERROR_DETAILS = _bool("SHOW_ERROR_DETAILS", not IS_PROD)
-SELF_REGISTRATION = _bool("SELF_REGISTRATION", True)
+SELF_REGISTRATION = _bool("SELF_REGISTRATION", not IS_PROD)
 # Role of NEW accounts (self-registration, and invitations that do not choose a role): 'viewer' = read only.
 # Administrators raise the role on the /admin page when a user needs to create, change or run models.
 DEFAULT_ROLE = (_env("DEFAULT_ROLE", "viewer") or "viewer").lower()

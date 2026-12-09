@@ -25,15 +25,17 @@ End-user documentation: **Help → User Manual** in the application (`frontend/s
 7. [User accounts and access](#user-accounts-and-access)
 8. [Running the platform](#running-the-platform)
 9. [Production deployment](#production-deployment)
-10. [Using the dashboard](#using-the-dashboard)
-11. [Map layers: Flow movement and Wflow results](#map-layers-flow-movement-and-wflow-results)
-12. [Data model and file layout](#data-model-and-file-layout)
-13. [API reference](#api-reference)
-14. [Thresholds and alerts](#thresholds-and-alerts)
-15. [Extending the platform](#extending-the-platform)
-16. [Troubleshooting](#troubleshooting)
-17. [Changelog](#changelog)
-18. [Contributing](#contributing)
+10. [Backup and restore](#backup-and-restore)
+11. [Security and incident response](#security-and-incident-response)
+12. [Using the dashboard](#using-the-dashboard)
+13. [Map layers: Flow movement and Wflow results](#map-layers-flow-movement-and-wflow-results)
+14. [Data model and file layout](#data-model-and-file-layout)
+15. [API reference](#api-reference)
+16. [Thresholds and alerts](#thresholds-and-alerts)
+17. [Extending the platform](#extending-the-platform)
+18. [Troubleshooting](#troubleshooting)
+19. [Changelog](#changelog)
+20. [Contributing](#contributing)
 
 ---
 
@@ -138,6 +140,8 @@ backend/
 ├─ data/                                auth.sqlite3, logs/, .secret_key, lakes_cache/, run/          (created at runtime)
 ├─ requirements.txt                     runtime dependencies
 └─ requirements-dev.txt  + test tools (pytest)
+deploy/
+└─ .env.example                         template for the production .env (copy, fill in, never commit)
 frontend/
 ├─ dashboard.html                       main page
 └─ src/                                 htmls/ (tool pages), services/ (JS), styles/, images/, pdfs/ (served at /src_frontend)
@@ -231,10 +235,17 @@ PROJECT_DES=C:/path/to/HydroAI-Platform
 | `COOKIE_NAME` / `COOKIE_SECURE` | `fjord_session` / `true` in prod | Session cookie |
 | `SESSION_HOURS` / `SESSION_MAX_DAYS` | `12` / `14` | Idle timeout / absolute lifetime |
 | `INVITE_HOURS` / `RESET_HOURS` | `72` / `2` | Link validity |
-| `LOGIN_MAX_FAILS` | `5` | Failures within 15 min before a 15 min lock |
-| `MAX_UPLOAD_MB` | `200` | Request size limit |
+| `LOGIN_MAX_FAILS` | `5` | Failures within 15 min for one account **from one IP** before a 15 min lock for that IP. The account is locked for everyone only after 4× this number from all IPs together (one attacker cannot lock out the administrator) |
+| `FORGOT_PER_HOUR` | `5` | Password-reset requests per hour, per IP and per account / e-mail (stops e-mail flooding) |
+| `REGISTER_PER_HOUR` | `3` | Access requests per hour per IP |
+| `MAX_UPLOAD_MB` | `200` | Request size limit. Checked on `Content-Length` **and** on the bytes actually received (chunked uploads) |
+| `MAX_UNZIP_MB` | `4096` | Maximum total size of an uploaded or downloaded zip archive **after** unpacking (zip-bomb protection) |
+| `MAX_UNZIP_FILES` | `20000` | Maximum number of files in a zip archive |
+| `MAX_UNZIP_RATIO` | `200` | Maximum compression ratio of one archive member larger than 10 MB |
+| `CSP_ENFORCE` | `object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'` | `Content-Security-Policy` header applied by browsers. Empty = not sent |
+| `CSP_REPORT_ONLY` | strict policy (self + CDNs, no inline scripts) | `Content-Security-Policy-Report-Only`: violations are only reported in the browser console. Empty = not sent. See [step 7](#production-deployment) |
 | `SHOW_ERROR_DETAILS` | `true` in dev | Production shows an error id only; details go to the log |
-| `SELF_REGISTRATION` | `true` | Show *Request access* on the sign-in page |
+| `SELF_REGISTRATION` | `true` in dev, `false` in prod | Show *Request access* on the sign-in page. In production administrators invite users unless this is set to `true` |
 | `DEFAULT_ROLE` | `viewer` | Role of new accounts (self-registration, invitations without a role): `viewer` (read only) or `user` |
 | `SUPPORT_CONTACT` | first `ADMIN_EMAILS` | Contact shown to viewers ("contact the developer to change your role") in the app and in e-mails |
 | `PUBLIC_PROJECTS` | `demo` | Sample projects under `PROJECT_ROOT`, read-only for everyone |
@@ -271,8 +282,8 @@ reset links are shown to the administrator to send manually.
 
 ### External data services
 
-These variables have **no default** in the code; the tools that use them fail until they are set. Keep the
-values in `deploy/.env.example`.
+These variables have **no default** in the code; the tools that use them fail until they are set.
+`deploy/.env.example` lists them; copy it to `.env` and fill in the real values there.
 
 | Variable | Used by |
 |---|---|
@@ -337,8 +348,9 @@ development only.
 
 ## Production deployment
 
-1. Set `ENV=production`, `PUBLIC_URL`, `SECRET_KEY` (e.g. `python -c "import secrets; print(secrets.token_urlsafe(48))"`),
-   `REDIS_URL`, the external service variables and, if used, SMTP.
+1. Copy `deploy/.env.example` to `backend/.env` and set `ENV=production`, `PUBLIC_URL`, `ALLOWED_HOSTS`,
+   `SECRET_KEY` (e.g. `python -c "import secrets; print(secrets.token_urlsafe(48))"`), `REDIS_URL`, the external
+   service variables and, if used, SMTP. Restrict the file to the service account (it contains every secret).
 2. Create the first administrator with `tools/manage_users.py create-admin`.
 3. Run uvicorn as a Windows service (for example with NSSM) from the `backend/` folder:
 
@@ -364,14 +376,136 @@ development only.
 
 5. Monitor `GET /health` (200 when healthy, 503 when Redis, the auth database or the disk has a problem).
    Logs rotate in `DATA_DIR/logs/app.log`.
-6. Back up `backend/projects/` and `backend/data/` (auth database and secret key). `backend/data/lakes_cache/`
-   is rebuilt automatically from `backend/src/lakes_database.zip` and does not need a backup.
+6. Set up backups – see [Backup and restore](#backup-and-restore).
+7. Content-Security-Policy: after the first deployment, open every tool with the browser's developer console
+   (F12) and look for `Content-Security-Policy-Report-Only` messages. When there are none (or after fixing
+   them, e.g. moving inline `<script>` blocks into `.js` files), copy the value of `CSP_REPORT_ONLY` into
+   `CSP_ENFORCE`.
+8. Harden the server itself (the application cannot do this):
+   - firewall: only ports 80 and 443 open to the Internet; uvicorn (8000) and Redis (6379) listen on
+     `127.0.0.1` only;
+   - Redis: `bind 127.0.0.1` and `requirepass` in `redis.conf`, password in `REDIS_URL`;
+   - remote administration (RDP / SSH) only through the institution's VPN, never open to the Internet;
+   - run the service under a dedicated account **without administrator rights**, with write access only to
+     `backend/projects`, `backend/data` and the solver work folders;
+   - automatic operating-system updates; check Python dependencies regularly with `pip-audit`;
+   - agree hosting, network placement and incident contacts with the institution's IT department before going
+     public.
 
-The upload limit must be set in the reverse proxy as well: the application checks `Content-Length`, which
-does not catch chunked uploads.
+The upload limit should also be set in the reverse proxy (`request_body max_size`): the application refuses
+larger bodies too, but the proxy stops them before they reach Python.
 
-In production, `/docs` and `/openapi.json` are disabled, cookies require HTTPS, error details are hidden
-and only `ALLOWED_HOSTS` / `ALLOWED_ORIGINS` are accepted.
+In production, `/docs` and `/openapi.json` are disabled, cookies require HTTPS, error details are hidden,
+self-registration is off by default and only `ALLOWED_HOSTS` / `ALLOWED_ORIGINS` are accepted.
+
+---
+
+## Backup and restore
+
+Not everything needs the same protection. Model outputs are large but can be recomputed; the user database
+and the secrets are small but cannot be replaced.
+
+| Group | Content | Backup |
+|---|---|---|
+| A. Small, irreplaceable | `backend/data/auth.sqlite3`, `backend/.env`, `backend/data/.secret_key` (if any), `projects/<user>/credentials.json` | Daily, kept long |
+| B. User input | `projects/*/*/input`, `GIS`, `grids`, `flows`, `others`, configuration files | Daily (incremental) |
+| C. Expensive results | `calibration`, final results of important projects | Weekly or when a project is finished |
+| D. Re-creatable | `output`, `DFM_OUTPUT*`, `DFM_DELWAQ`, `WAQ_run`, `cache`, `temp`, `logs`, `backend/data/lakes_cache` | Not backed up (run the model again) |
+
+Check which folders hold the most data before deciding (PowerShell):
+
+```powershell
+Get-ChildItem C:\HydroAI-Platform\backend\projects -Recurse -File |
+  Group-Object { ($_.FullName -split '\\')[5..7] -join '\' } |
+  Select Name, @{n='GB';e={[math]::Round(($_.Group | Measure Length -Sum).Sum/1GB,2)}} |
+  Sort GB -Desc | Select -First 20
+```
+
+Recommended tool: [restic](https://restic.net) (Windows and Linux) – incremental, de-duplicated, compressed
+and **encrypted**. Encryption is mandatory: a backup holds `.env`, the secret key and personal data, so a leaked
+unencrypted backup is as bad as a compromised server.
+
+`C:\backup\excludes.txt`:
+
+```
+**/output
+**/DFM_OUTPUT*
+**/DFM_DELWAQ
+**/WAQ_run
+**/cache
+**/temp
+**/logs
+**/data/lakes_cache
+```
+
+Nightly job (Windows Task Scheduler):
+
+```powershell
+$env:RESTIC_REPOSITORY = "\\<storage-host>\hydroai-backup"   # NOT a disk of the application server
+$env:RESTIC_PASSWORD_FILE = "C:\backup\restic.pass"           # keep a second copy in a password manager
+
+# 1. Consistent copy of the SQLite database while the application runs (copying the file directly may corrupt it)
+python -c "import sqlite3; s=sqlite3.connect(r'C:\HydroAI-Platform\backend\data\auth.sqlite3'); d=sqlite3.connect(r'C:\backup\auth_snapshot.sqlite3'); s.backup(d); d.close()"
+
+# 2. Incremental backup
+restic backup C:\HydroAI-Platform\backend\projects C:\HydroAI-Platform\backend\data `
+              C:\HydroAI-Platform\backend\.env C:\backup\auth_snapshot.sqlite3 `
+              --exclude-file C:\backup\excludes.txt
+
+# 3. Keep 7 daily, 4 weekly, 6 monthly snapshots
+restic forget --keep-daily 7 --keep-weekly 4 --keep-monthly 6 --prune
+```
+
+Results of group C: `restic backup <project>\output --tag results` weekly or by hand when a project is finished.
+
+Rules:
+
+- **3-2-1**: three copies, on two kinds of storage, one off-site. A backup on the application server is lost
+  together with the server (ransomware).
+- The server should only be able to **add** backups, not delete old ones (append-only repository / separate
+  credentials for pruning).
+- **Test a restore** regularly (e.g. monthly): `restic restore latest --target D:\restore-test` and
+  `restic check`.
+
+---
+
+## Security and incident response
+
+### Built-in protection
+
+- Passwords: Argon2id. Session cookies: random 256-bit tokens, only their SHA-256 is stored; `HttpOnly`,
+  `Secure` (production), `SameSite=Lax`.
+- Every router except sign-in requires a session; roles `viewer` / `user` / `admin`; per-project shares.
+- CSRF origin check, security headers (HSTS, `X-Frame-Options`, `nosniff`, CSP), `TrustedHostMiddleware`.
+- Path-traversal guard on request values, `functions.safe_join` for paths built from request values,
+  `functions.safe_extract` for every zip archive (size, file count, compression ratio, `..` / absolute
+  paths, symbolic links).
+- Upload limit on the bytes actually received; storage quotas; job limits.
+- Login lockout per account and IP, rate limits on password reset and access requests.
+- API credentials of users (`credentials.json`) encrypted with a key derived from `SECRET_KEY`.
+- Frontend: values from users, uploads or shared projects are escaped (`escapeHtml`) before they are put into
+  HTML.
+
+### What is exposed if something leaks
+
+| Leaked | Affected information |
+|---|---|
+| `backend/data/auth.sqlite3` | Usernames, e-mail addresses, names, organisations, access-request notes, roles, shares, audit log (IP addresses, browsers). Passwords only as Argon2id hashes; session tokens only as hashes (cannot be used to sign in). **Personal data under GDPR.** |
+| `.env` / `SECRET_KEY` | Decrypts every `credentials.json`, i.e. the users' **third-party API credentials**; SMTP password (phishing from the platform's address); `GITHUB_TOKEN`, `CDS_API_KEY` and other service keys. |
+| `backend/projects/` | Uploaded data, model set-ups and results – which can also be **silently modified** (wrong research results) or deleted / encrypted. |
+| Whole server | All of the above; an attacker can also change the sign-in page to capture plain passwords at the next sign-in and use the server against the institution's network. |
+
+### If an incident happens
+
+1. Disconnect the server from the network; keep logs and disk for analysis.
+2. Inform the institution's IT department and data protection officer **immediately**. Under GDPR a personal
+   data breach normally has to be reported to the supervisory authority within 72 hours; the institution
+   decides what is required.
+3. Rotate every secret: `SECRET_KEY`, SMTP password, `GITHUB_TOKEN`, `CDS_API_KEY`, other service keys,
+   Redis password.
+4. Sign everybody out (`DELETE FROM sessions;` in `auth.sqlite3`) and ask all users to set a new password.
+5. Tell users to change the third-party API credentials they stored on the platform.
+6. Rebuild the server or restore from a backup made **before** the incident; check project data for tampering.
 
 ---
 
@@ -649,8 +783,16 @@ router there requires a signed-in user). If the route only reads results, add it
     `da.isnan(v).all(axis=...)`), never `.values` / `.compute()` on a whole 3-D variable.
   - Open result datasets through `app.state.dataset_manager` (HYD/WAQ tools) or
     `dashboard_results._open` (dashboard); both keep a cache.
+  - **Paths from request values**: build them with `functions.safe_join(base, *parts)` (403 when the result
+    leaves `base`), not with `os.path.join`.
+  - **Zip archives** (uploads and downloads from external services): always `functions.safe_extract(zip_path,
+    dest)`, never `ZipFile.extractall`. It raises `functions.UnsafeArchive`.
 - **Frontend**: each tool is an independent iframe that talks to the shell only through `postMessage`;
   new message types go in `updateComponent()` in `mainManager.js`.
+  - Text from users, uploaded files, model files or other people's projects (project, scenario, file,
+    column, substance names, units, descriptions) goes into HTML only through `escapeHtml()` from
+    `commonFunctions.js` – or set it with `textContent`. Do not add inline `<script>` or `onclick=` code
+    (it blocks a strict Content-Security-Policy).
 - **Styling**: use the tokens in `theme.css` (`--panel`, `--accent`, `--sev-*`, …).
 
 ---
@@ -668,6 +810,10 @@ router there requires a signed-in user). If the route only reads results, add it
 | 403 *Read-only account (viewer)* | The account or the share is read-only. |
 | 403 *Cross-site request blocked* | The page was opened from an address not in `ALLOWED_ORIGINS` / `PUBLIC_URL`. |
 | 413 *Upload too large* | Raise `MAX_UPLOAD_MB` (and the proxy limit). |
+| *Zip file refused: …* | The archive is larger than `MAX_UNZIP_MB` when unpacked, has more than `MAX_UNZIP_FILES` files, a suspicious compression ratio, or paths with `..` / absolute paths / links. Repack it or raise the limit. |
+| 429 *Too many failed attempts* / *Too many access requests* | Wait 15 min (sign-in) or 1 h (access requests); limits: `LOGIN_MAX_FAILS`, `REGISTER_PER_HOUR`, `FORGOT_PER_HOUR`. |
+| *Request access* is missing on the sign-in page (production) | `SELF_REGISTRATION` is `false` by default in production; invite users on `/admin` or set it to `true`. |
+| Something is blocked after setting `CSP_ENFORCE` | Read the console message (F12): add the missing host to the policy or move inline code into a `.js` file. |
 | A data-download tool fails immediately | The external service URL (`NVE_URL`, `MET_ProstAPI_URL`, …) is not set. |
 | Grid Generation shows no lakes | `backend/src/lakes_database.zip` is missing. |
 | Lake list is outdated after replacing the shapefiles | Delete `backend/data/lakes_cache/`; it is rebuilt on the next request. |
@@ -708,6 +854,18 @@ router there requires a signed-in user). If the route only reads results, add it
   - Fixed: `cpu_slots.py` imported `msvcrt` on every OS; `encoding_detect` returned `ascii` (writing æøå
     failed) or guessed wrong when special characters appeared late in a file; `REQUIRE_REDIS` now defaults
     to `true`.
+- **Security hardening (before going public)**:
+  - `functions.safe_extract` for all zip archives (uploads, ERA5 / weather downloads): limits on unpacked size,
+    file count and compression ratio; rejects `..` / absolute paths and symbolic links (zip bombs).
+  - `functions.safe_join`; path-traversal guard extended to more request keys (`project`, `model`, `station`,
+    `source`, `layer`, …).
+  - Upload limit also enforced on chunked bodies (bytes actually received).
+  - `Content-Security-Policy` (enforced baseline + strict Report-Only policy).
+  - Frontend: `escapeHtml()` for names coming from users, uploads, model files and shared projects
+    (stored XSS).
+  - Login lockout per account **and** IP; rate limits on password reset and access requests;
+    self-registration off by default in production.
+  - `deploy/.env.example`; README sections *Backup and restore* and *Security and incident response*.
 - **Docs**: README rewritten for the current structure; user manual updated.
 
 ### Dashboard UI v2: layer settings and particles (2026-11)
