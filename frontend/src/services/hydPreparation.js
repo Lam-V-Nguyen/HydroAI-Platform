@@ -118,6 +118,8 @@ function fixedWaterTemp() {
 }
 function toggleFixedWaterTemp() {
     obj.sourceFixedTempContainer.style.display = obj.sourceWaterTemp.checked ? 'none' : 'flex';
+    const content = ["YYYY-MM-DD HH:MM:SS", "Discharge", "Inflow Water Temperature"];
+    deleteTable(obj.dischargeTable); addRowToTable(obj.dischargeTable, content);
 }
 
 async function nveSourceManagement(){

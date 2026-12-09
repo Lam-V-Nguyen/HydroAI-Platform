@@ -186,22 +186,35 @@ def verify_password(username: str, password: str) -> User | None:
     return _row_user(r)
 
 def too_many_fails(username: str, ip: str) -> bool:
-    since = _now() - constants.WINDOW
+    """Locked when: this IP failed LOGIN_MAX_FAILS times for this account, or this IP failed 4x that for any accounts,
+    or the account failed 4x that from all IPs together (distributed guessing). One attacker IP therefore can no
+    longer lock a known account (e.g. the administrator) for everyone with only LOGIN_MAX_FAILS wrong passwords."""
+    since, u = _now() - constants.WINDOW, username.lower()
     with db() as con:
-        nu = con.execute("SELECT COUNT(*) FROM login_fails WHERE key = ? AND at > ?", (f"u:{username.lower()}", since)).fetchone()[0]
-        ni = con.execute("SELECT COUNT(*) FROM login_fails WHERE key = ? AND at > ?", (f"ip:{ip}", since)).fetchone()[0]
+        n = lambda key: con.execute("SELECT COUNT(*) FROM login_fails WHERE key = ? AND at > ?", (key, since)).fetchone()[0]
         nui, nu, ni = n(f"ui:{u}|{ip}"), n(f"u:{u}"), n(f"ip:{ip}")
     return nui >= LOGIN_MAX_FAILS or ni >= LOGIN_MAX_FAILS * 4 or nu >= LOGIN_MAX_FAILS * 4
 
-def rate_limited(keys: list[str], limit: int, window_s: int = 3600) -> bool: ...
-
 def record_fail(username: str, ip: str):
+    u = (username or '').lower()
     with db() as con:
-        con.executemany("INSERT INTO login_fails(key, at) VALUES (?, ?)", [(f"u:{(username or '').lower()}", _now()), (f"ip:{ip}", _now())])
+        con.executemany("INSERT INTO login_fails(key, at) VALUES (?, ?)", [(f"u:{u}", _now()), (f"ui:{u}|{ip}", _now()), (f"ip:{ip}", _now())])
         con.execute("DELETE FROM login_fails WHERE at < ?", (_now() - 86400,))
 
 def clear_fails(username: str):
-    with db() as con: con.execute("DELETE FROM login_fails WHERE key = ?", (f"u:{username.lower()}",))
+    u = username.lower()
+    with db() as con: con.execute("DELETE FROM login_fails WHERE key = ? OR key LIKE ?", (f"u:{u}", f"ui:{u}|%"))
+
+def rate_limited(keys: list[str], limit: int, window_s: int = 3600) -> bool:
+    """Simple rate limit for anonymous endpoints (password reset, access requests) stored in the login_fails table.
+    True when any key already has `limit` hits within `window_s`; otherwise the hit is recorded for every key."""
+    since = _now() - window_s
+    with _lock, db() as con:
+        for k in keys:
+            if con.execute("SELECT COUNT(*) FROM login_fails WHERE key = ? AND at > ?", (k, since)).fetchone()[0] >= limit:
+                return True
+        con.executemany("INSERT INTO login_fails(key, at) VALUES (?, ?)", [(k, _now()) for k in keys])
+    return False
 
 #  sessions
 def create_session(user: User, ip: str | None, user_agent: str | None) -> str:

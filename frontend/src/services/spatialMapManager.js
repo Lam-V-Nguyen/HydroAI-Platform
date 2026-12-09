@@ -1,4 +1,4 @@
-import { signalSender, jsonLoader, initOptions } from "./commonFunctions.js";
+import { signalSender, jsonLoader, initOptions, escapeHtml } from "./commonFunctions.js";
 import { L, getStateVisualization, setStateVisualization, getMap, getLastTimeZone
 } from "./constant.js";
 import { plot2DMapStatic, plot2DMapDynamic, plot2DVectorMap } from "./map2DManager.js";
@@ -77,8 +77,8 @@ export async function spatialMapManager(projectName) {
             obj.substanceContainer.style.display = 'flex'; substancesContent.innerHTML = ''; 
             // Add content
             substancesContent.innerHTML = data.content.map((substance, i) => {
-                return `<label for="map-${substance}"><input type="radio" name="waq-substance-map" id="map-${substance}"
-                    value="${data.content[i]}|${type}" ${i === 0 ? 'checked' : ''}>${data.message[i]}</label>`;
+                return `<label for="map-${escapeHtml(substance)}"><input type="radio" name="waq-substance-map" id="map-${escapeHtml(substance)}"
+                    value="${escapeHtml(data.content[i])}|${escapeHtml(type)}" ${i === 0 ? 'checked' : ''}>${escapeHtml(data.message[i])}</label>`;
             }).join('');
             const name = data.content[0]; titleColorbar = data.message[0];
             if (type === 'single') {

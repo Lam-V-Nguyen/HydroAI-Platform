@@ -186,7 +186,7 @@ def normalize_dataset(ds, processes, key_process, logger=None):
                   
 def open_download(path, extract_dir, processes, key_process, logger=None):
     if zipfile.is_zipfile(path):
-        shutil.rmtree(path, ignore_errors=True)
+        shutil.rmtree(extract_dir, ignore_errors=True)
         os.makedirs(extract_dir, exist_ok=True)
         functions.safe_extract(path, extract_dir)
         nc_files = sorted(glob.glob(os.path.join(extract_dir, "**", "*.nc"), recursive=True))

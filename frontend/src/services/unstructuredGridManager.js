@@ -1,6 +1,7 @@
 import { setupTabs } from "./tabManager.js";
 import { initMap } from "./visualizationMap.js";
-import { getUser, signalSender, jsonLoader, deleteTable, fillTable, addRowToTable, getProjectList
+import { getUser, signalSender, jsonLoader, deleteTable, fillTable, 
+    addRowToTable, getProjectList, escapeHtml
 } from "./commonFunctions.js";
 import { gridPlotter, polygonPlotter, toggleMoveMode, orthoPlotter,
     getColorFromValue, updateColorbar, plotUnstructuredGrid
@@ -369,7 +370,7 @@ async function dataBaseOptions() {
         }
         if (Object.keys(lakesData).length === 0) { await loadLakes(currentProject); }
         obj.lakeSelector.innerHTML = lakesData[selectedLake]
-            .map(name => `<option value="${name}">${name}</option>`).join(''); 
+            .map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join(''); 
         obj.lakeSelector.value = lakesData[selectedLake][0]; 
         obj.lakeSelector.dispatchEvent(new Event('change'));
     });
@@ -930,11 +931,9 @@ async function addItems(currentProject, value) {
         var div = document.createElement('div'); 
         div.textContent = lake; 
         div.addEventListener('click', () => { 
-            obj.lakeSearcher.value = lake; 
-            obj.municipalityList.value = ''; 
-            obj.lakeSelector.innerHTML = `<option value="${lake}">${lake}</option>`; 
-            obj.sugesstionLake.style.display = 'none'; 
-            obj.lakeSelector.dispatchEvent(new Event('change')); 
+            obj.lakeSearcher.value = lake; obj.municipalityList.value = ''; 
+            obj.lakeSelector.innerHTML = `<option value="${escapeHtml(lake)}">${escapeHtml(lake)}</option>`; 
+            obj.sugesstionLake.style.display = 'none'; obj.lakeSelector.dispatchEvent(new Event('change')); 
         }); 
         obj.sugesstionLake.appendChild(div); 
     }); 

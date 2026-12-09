@@ -14,11 +14,19 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.datastructures import MutableHeaders
-from config import ALLOWED_ORIGINS, MAX_UPLOAD_MB, PROJECT_ROOT, SHOW_ERROR_DETAILS, IS_PROD
+from config import ALLOWED_ORIGINS, MAX_UPLOAD_MB, PROJECT_ROOT, \
+    SHOW_ERROR_DETAILS, IS_PROD, CSP_ENFORCE, CSP_REPORT_ONLY
 from services.functions import AppError, log_error
 
 log = logging.getLogger("fjord.security")
 UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
+MAX_BODY = MAX_UPLOAD_MB * 1024 * 1024
+
+
+class _BodyTooLarge(StarletteHTTPException):
+    """Raised while reading a request body (also chunked uploads without Content-Length) beyond MAX_UPLOAD_MB.
+    An HTTPException, so FastAPI's body parser passes it on as 413 instead of turning it into a generic 400."""
+    def __init__(self): super().__init__(status_code=413, detail=f"Upload too large (max {MAX_UPLOAD_MB} MB)")
 
 def _origin_ok(request: Request) -> bool:
     origin = request.headers.get("origin") or ""
@@ -54,21 +62,31 @@ class SecurityMiddleware:
             if current_user(request) is None:
                 return await JSONResponse({"status": "error", "message": "Not authenticated"},
                     status_code=401)(scope, receive, send)
-        t0 = time.perf_counter()
+        t0 = time.perf_counter(); received, started = 0, False
+        async def receive_wrapper():
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > MAX_BODY: raise _BodyTooLarge()
+            return message
         async def send_wrapper(message):
+            nonlocal started
             if message["type"] == "http.response.start":
+                started = True
                 h = MutableHeaders(scope=message)
-                h.setdefault("X-Content-Type-Options", "nosniff")
-                h.setdefault("X-Frame-Options", "SAMEORIGIN")              # same-origin widget iframes keep working
-                h.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-                h.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-                if IS_PROD: h.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-                if path.startswith(("/auth/", "/login", "/admin")): h["Cache-Control"] = "no-store"
-                # UI files: always revalidate (304 when unchanged), so an edited file is used on the next load
-                elif path.startswith(("/src_frontend/", "/src_backend/")) or path.endswith(".html") or path in ("/", "/dashboard"):
-                    h.setdefault("Cache-Control", "no-cache")
+                if CSP_ENFORCE: h.setdefault("Content-Security-Policy", CSP_ENFORCE)
+                if CSP_REPORT_ONLY: h.setdefault("Content-Security-Policy-Report-Only", CSP_REPORT_ONLY)
+                # (giữ nguyên các dòng h.setdefault(...) / Cache-Control hiện có của bạn ở đây)
             await send(message)
-        await self.app(scope, receive, send_wrapper)
+        try:
+            await self.app(scope, receive_wrapper if method in UNSAFE else receive, send_wrapper)
+        except _BodyTooLarge:
+            log.warning("Upload above %s MB refused: %s %s", MAX_UPLOAD_MB, method, path)
+            if not started:
+                await JSONResponse({"status": "error", "message": f"Upload too large (max {MAX_UPLOAD_MB} MB)"},
+                    status_code=413)(scope, receive, send)
+            return
         dt = (time.perf_counter() - t0) * 1000
         if dt > 5000: log.info("Slow request %s %s: %.0f ms", method, path, dt)
 

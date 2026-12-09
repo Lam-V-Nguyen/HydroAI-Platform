@@ -542,20 +542,27 @@ def _met_url(t, timeout=30):
     key = f"{pd.Timestamp(t):%Y%m%d%H}"
     with _MET_URL_LOCK:
         if key in _MET_URL_CACHE: return _MET_URL_CACHE[key]
-    net_error = None
+    net_error, all_404 = None, True
+    headers = {"User-Agent": "HydroAI-Platform/1.0 (NTNU; your-email@ntnu.no)"}
     for pattern in constants.MET_URLS:
         url = pattern.format(t=pd.Timestamp(t))
         try:
-            with requests.get(url + ".dds", timeout=timeout, stream=True) as r:
-                head = next(r.iter_content(64), b"") if r.status_code == 200 else b""
-                if r.status_code >= 500: net_error = f"HTTP {r.status_code}"
+            with requests.get(url + ".dds", timeout=timeout, stream=True, headers=headers) as r:
+                if r.status_code == 404: continue
+                all_404 = False
+                if r.status_code != 200:
+                    net_error = f"HTTP {r.status_code} ({url})"; continue
+                head = next(r.iter_content(64), b"")
         except requests.RequestException as e:
-            net_error = e; continue
+            all_404 = False; net_error = e; continue
         if head.lstrip().startswith(b"Dataset"):
             with _MET_URL_LOCK: _MET_URL_CACHE[key] = url
             return url
-    if net_error is not None: raise ConnectionError(f"thredds.met.no not reachable ({net_error})")
-    with _MET_URL_LOCK: _MET_URL_CACHE[key] = None
+        all_404 = False
+        net_error = f"unexpected response (not OPeNDAP): {head[:40]!r}"
+    if net_error is not None or not all_404:
+        raise ConnectionError(f"thredds.met.no not reachable ({net_error})")
+    with _MET_URL_LOCK: _MET_URL_CACHE[key] = None   # chỉ cache khi cả 3 URL đều 404 thật
     return None
 
 def _open_met(t):

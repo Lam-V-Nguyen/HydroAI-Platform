@@ -1,4 +1,4 @@
-import { getProjectList, jsonLoader, appendToLog } from "./commonFunctions.js";
+import { getProjectList, jsonLoader, appendToLog, escapeHtml } from "./commonFunctions.js";
 import { getLastTimeZone } from "./constant.js";
 
 const $ = (id) => document.getElementById(id);

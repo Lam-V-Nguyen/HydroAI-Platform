@@ -1,4 +1,4 @@
-import os, json, chardet, asyncio, stat, time, re, shapely, threading, glob
+import os, json, chardet, asyncio, stat, time, re, shapely, threading, glob, zipfile
 import shutil, base64, signal, subprocess, gc, logging, contextvars, secrets as _secrets
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.responses import Response
@@ -6,7 +6,8 @@ from redis.asyncio.lock import Lock
 from scipy.spatial import KDTree
 from scipy.ndimage import distance_transform_edt, gaussian_filter
 from config import PROJECT_ROOT, COOKIE_NAME, SHOW_ERROR_DETAILS, \
-    MAX_SOLVER_PROCESSES, PUBLIC_PROJECTS, DATA_DIR, MAX_JOBS_PER_USER, ROLE_UPGRADE_HINT
+    MAX_SOLVER_PROCESSES, PUBLIC_PROJECTS, DATA_DIR, MAX_JOBS_PER_USER, ROLE_UPGRADE_HINT, \
+    MAX_UNZIP_MB, MAX_UNZIP_FILES, MAX_UNZIP_RATIO
 from uuid import uuid4
 from shapely.geometry import Polygon, MultiPolygon, Point
 import numpy as np, xarray as xr, pandas as pd
@@ -44,10 +45,41 @@ def safe_join(base: str, *parts) -> str:
         raise HTTPException(status_code=403, detail="Path not allowed")
     return target
 
-class UnsafeArchive(ValueError): ...
+class UnsafeArchive(ValueError):
+    """Zip archive refused by safe_extract (too large, too many files, suspicious compression, bad paths)."""
 
-def safe_extract(zip_path, dest, max_mb=MAX_UNZIP_MB, max_files=MAX_UNZIP_FILES) -> list[str]:
-    ...
+def safe_extract(zip_path: str, dest: str, max_mb: int = MAX_UNZIP_MB, max_files: int = MAX_UNZIP_FILES) -> list[str]:
+    """Extract a zip archive with limits checked BEFORE writing anything:
+    total uncompressed size, number of members, compression ratio per member (zip bombs), absolute / '..' / drive paths,
+    and symbolic links. Members are streamed and the real number of written bytes is counted as well (the sizes in
+    the archive header can lie). Returns the extracted file paths."""
+    dest_real = os.path.realpath(dest)
+    os.makedirs(dest_real, exist_ok=True)
+    limit = max_mb * 1024 * 1024
+    with zipfile.ZipFile(zip_path) as zf:
+        members = zf.infolist()
+        if len(members) > max_files: raise UnsafeArchive(f"Archive has too many files (max {max_files}).")
+        if sum(m.file_size for m in members) > limit: raise UnsafeArchive(f"Archive is too large when unpacked (max {max_mb} MB).")
+        for m in members:
+            name = m.filename.replace("\\", "/")
+            if "\x00" in name or name.startswith("/") or re.match(r"^[A-Za-z]:", name) or ".." in name.split("/"):
+                raise UnsafeArchive(f"Invalid path in archive: {m.filename!r}")
+            if (m.external_attr >> 16) & 0o170000 == 0o120000: raise UnsafeArchive(f"Symbolic link in archive: {m.filename!r}")
+            if m.compress_size and m.file_size / m.compress_size > MAX_UNZIP_RATIO and m.file_size > 10 * 1024 * 1024:
+                raise UnsafeArchive(f"Suspicious compression ratio in archive member {m.filename!r}.")
+        written, out = 0, []
+        for m in members:
+            target = os.path.realpath(os.path.join(dest_real, m.filename))
+            if os.path.commonpath([dest_real, target]) != dest_real: raise UnsafeArchive(f"Invalid path in archive: {m.filename!r}")
+            if m.is_dir(): os.makedirs(target, exist_ok=True); continue
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with zf.open(m) as src, open(target, "wb") as dst:
+                while chunk := src.read(1024 * 1024):
+                    written += len(chunk)
+                    if written > limit: raise UnsafeArchive(f"Archive is too large when unpacked (max {max_mb} MB).")
+                    dst.write(chunk)
+            out.append(target)
+    return out
 
 def path_lock(path: str) -> "threading.RLock":
     """One re-entrant lock per file / folder: requests that write the same output run one after the other

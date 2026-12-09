@@ -1,4 +1,4 @@
-import { jsonLoader, signalSender } from "./commonFunctions.js";
+import { jsonLoader, signalSender, escapeHtml } from "./commonFunctions.js";
 import { L } from "./constant.js";
 
 
@@ -121,7 +121,7 @@ export async function initMovement(projectName, layer, map, object, timeZone, op
     off.width = data.nx; off.height = data.ny;
     offCtx = off.getContext("2d"); offImg = offCtx.createImageData(data.nx, data.ny);
     object.modelName.innerHTML = `
-        <div class="model-name">${data.name}</div>
+        <div class="model-name">${escapeHtml(data.name)}</div>
         <div class="model-info">
             ${data.res_m} m · ${data.n_valid?.toLocaleString("en-US") ?? ""} cells
         </div>

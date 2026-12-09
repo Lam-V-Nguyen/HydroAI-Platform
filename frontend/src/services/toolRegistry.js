@@ -17,8 +17,8 @@ export const TOOL_GROUPS = [
     {
         id: 'hyd', title: 'Hydrodynamics (HYD)', icon: 'waves',
         tools: [
-            { id: 'grid-generation', edit: true, title: 'Grid Generation', url: '/src_frontend/htmls/unstructuredGrid.html', w: 12, h: 10, icon: 'grid' },
-            { id: 'preparation-hyd', edit: true, title: 'Data Preparation for HYD Scenario', short: 'Data Preparation', label: 'Data Preparation (HYD)', url: '/src_frontend/htmls/hydPreparation.html', w: 12, h: 10, icon: 'clipboard' },
+            { id: 'grid-generation', edit: true, title: 'Grid Generation', url: '/src_frontend/htmls/unstructuredGrid.html', w: 12, h: 11, icon: 'grid' },
+            { id: 'preparation-hyd', edit: true, title: 'Data Preparation for HYD Scenario', short: 'Data Preparation', label: 'Data Preparation (HYD)', url: '/src_frontend/htmls/hydPreparation.html', w: 12, h: 12, icon: 'clipboard' },
             { id: 'new-hyd', edit: true, title: 'Create HYD Scenario', url: '/src_frontend/htmls/hydCreator.html', w: 12, h: 9, icon: 'plus' },
             { id: 'run-hyd', edit: true, title: 'Run HYD Scenario', url: '/src_frontend/htmls/hydRunner.html', w: 12, h: 3, icon: 'play' },
         ],
@@ -55,7 +55,7 @@ export const TOOL_GROUPS = [
 
 export const HELP_ITEMS = [
     { id: 'help-docs', title: 'User Manual', type: 'pdf', url: 'QuickManual.pdf', icon: 'book' },
-    { id: 'about', title: 'About', url: '/src_frontend/htmls/about.html', w: 8, h: 5, icon: 'info' },
+    { id: 'about', title: 'About', url: '/src_frontend/htmls/about.html', w: 12, h: 8, icon: 'info' },
 ];
 
 const ALL = [...TOOL_GROUPS.flatMap(g => g.tools), ...HELP_ITEMS];

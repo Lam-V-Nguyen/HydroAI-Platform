@@ -79,6 +79,19 @@ INVITE_HOURS = int(_env("INVITE_HOURS", "72"))
 RESET_HOURS = int(_env("RESET_HOURS", "2"))
 LOGIN_MAX_FAILS = int(_env("LOGIN_MAX_FAILS", "5"))        # N failures within 15 min -> locked for 15 min
 MAX_UPLOAD_MB = int(_env("MAX_UPLOAD_MB", "200"))
+# Zip archives: limits AFTER decompression (protects the disk against "zip bombs")
+MAX_UNZIP_MB = int(_env("MAX_UNZIP_MB", "4096"))
+MAX_UNZIP_FILES = int(_env("MAX_UNZIP_FILES", "20000"))
+MAX_UNZIP_RATIO = int(_env("MAX_UNZIP_RATIO", "200"))      # uncompressed / compressed size of one member
+# Content-Security-Policy. CSP_ENFORCE = the policy browsers apply; CSP_REPORT_ONLY = a stricter policy that is only
+# reported in the browser console (test it, then move it to CSP_ENFORCE). Empty string = header not sent.
+_CDN = "https://cdn.jsdelivr.net https://unpkg.com https://cdn.plot.ly https://cdnjs.cloudflare.com"
+CSP_ENFORCE = _env("CSP_ENFORCE", "object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'")
+CSP_REPORT_ONLY = _env("CSP_REPORT_ONLY", "default-src 'self'; "
+    f"script-src 'self' {_CDN}; style-src 'self' 'unsafe-inline' {_CDN} https://fonts.googleapis.com; "
+    "font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; "
+    "connect-src 'self' https:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; "
+    "frame-ancestors 'self'; form-action 'self'")
 FORGOT_PER_HOUR = int(_env("FORGOT_PER_HOUR", "5"))
 REGISTER_PER_HOUR = int(_env("REGISTER_PER_HOUR", "3"))
 _origins = [o.strip().rstrip("/") for o in (_env("ALLOWED_ORIGINS", "") or "").split(",") if o.strip()]

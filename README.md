@@ -140,8 +140,6 @@ backend/
 ├─ data/                                auth.sqlite3, logs/, .secret_key, lakes_cache/, run/          (created at runtime)
 ├─ requirements.txt                     runtime dependencies
 └─ requirements-dev.txt  + test tools (pytest)
-deploy/
-└─ .env.example                         template for the production .env (copy, fill in, never commit)
 frontend/
 ├─ dashboard.html                       main page
 └─ src/                                 htmls/ (tool pages), services/ (JS), styles/, images/, pdfs/ (served at /src_frontend)
@@ -282,8 +280,7 @@ reset links are shown to the administrator to send manually.
 
 ### External data services
 
-These variables have **no default** in the code; the tools that use them fail until they are set.
-`deploy/.env.example` lists them; copy it to `.env` and fill in the real values there.
+These variables have **no default** in the code; the tools that use them fail until they are set in `.env`.
 
 | Variable | Used by |
 |---|---|
@@ -348,9 +345,22 @@ development only.
 
 ## Production deployment
 
-1. Copy `deploy/.env.example` to `backend/.env` and set `ENV=production`, `PUBLIC_URL`, `ALLOWED_HOSTS`,
-   `SECRET_KEY` (e.g. `python -c "import secrets; print(secrets.token_urlsafe(48))"`), `REDIS_URL`, the external
-   service variables and, if used, SMTP. Restrict the file to the service account (it contains every secret).
+1. Create `backend/.env` with at least the settings below, plus the [external service variables](#external-data-services)
+   and, if used, [SMTP](#e-mail-optional). Restrict the file to the service account (it contains every secret).
+
+   ```ini
+   ENV=production
+   PROJECT_DES=C:/HydroAI-Platform
+   PUBLIC_URL=https://hydroai.example.no
+   ALLOWED_HOSTS=hydroai.example.no
+   # python -c "import secrets; print(secrets.token_urlsafe(48))"
+   SECRET_KEY=<long random value>
+   # Redis listens on 127.0.0.1 only and has a password (requirepass in redis.conf)
+   REDIS_URL=redis://:<redis-password>@127.0.0.1:6379/0
+   SHOW_ERROR_DETAILS=false
+   ```
+
+   All other settings have defaults (see [Configuration](#configuration)); add them only to change a value.
 2. Create the first administrator with `tools/manage_users.py create-admin`.
 3. Run uvicorn as a Windows service (for example with NSSM) from the `backend/` folder:
 
@@ -865,7 +875,7 @@ router there requires a signed-in user). If the route only reads results, add it
     (stored XSS).
   - Login lockout per account **and** IP; rate limits on password reset and access requests;
     self-registration off by default in production.
-  - `deploy/.env.example`; README sections *Backup and restore* and *Security and incident response*.
+  - README sections *Backup and restore* and *Security and incident response*.
 - **Docs**: README rewritten for the current structure; user manual updated.
 
 ### Dashboard UI v2: layer settings and particles (2026-11)

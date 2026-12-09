@@ -1,6 +1,8 @@
 import { jsonLoader } from "./commonFunctions.js";
 import { origin, setLastProject } from "./constant.js";
 
+const _pickers = new WeakMap(); 
+
 export async function projectModifier(user) {
     const overlay = document.createElement("div");
     overlay.className = "pm-overlay";
@@ -54,8 +56,8 @@ export function pdfOpener(pdfName=null) {
 }
 
 export async function projectRender(objectInput, objectList, fullList) {
-    // The list is moved to <body> and placed with position: fixed next to the input, so no parent with
-    // overflow: hidden / backdrop-filter (tile, tab) can cut it off. It opens upwards when there is more room above.
+    const known = _pickers.get(objectInput); if (known) { known.fullList = fullList; return; }
+    const state = { fullList }; _pickers.set(objectInput, state);
     const place = () => {
         const r = objectInput.getBoundingClientRect(), gap = 4, margin = 8;
         const below = window.innerHeight - r.bottom - gap - margin, above = r.top - gap - margin;
@@ -78,13 +80,12 @@ export async function projectRender(objectInput, objectList, fullList) {
     // Update project list
     objectInput.addEventListener('input', (e) => { 
         const value = e.target.value.trim();
-        if (fullList.length === 0) { hide(); return; }
+        if (state.fullList.length === 0) { hide(); return; }
         objectList.innerHTML = "";
-        const filtered = fullList.filter(p => p.toLowerCase().includes(value.toLowerCase()));
+        const filtered = state.fullList.filter(p => p.toLowerCase().includes(value.toLowerCase()));
         if (filtered.length === 0) { hide(); return; }
         filtered.forEach(p => {
-            const li = document.createElement("li");
-            li.textContent = p;
+            const li = document.createElement("li"); li.textContent = p;
             li.addEventListener('mousedown', () => { objectInput.value = p; hide(); });
             objectList.appendChild(li);
         });

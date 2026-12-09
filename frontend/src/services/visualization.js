@@ -1,4 +1,4 @@
-import { signalSender, fileUploader, jsonLoader, getUser } from "./commonFunctions.js";
+import { signalSender, fileUploader, jsonLoader, getUser, escapeHtml } from "./commonFunctions.js";
 import { generalOptionsManager } from "./generalOptions.js";
 import { plotChart } from "./chartManager.js";
 import { spatialMapManager } from "./spatialMapManager.js";
@@ -176,8 +176,8 @@ function timeSeriesManager(projectName) {
             substancesContent.innerHTML = ''; substanceContainer.style.display = 'flex';
             // Add content
             substancesContent.innerHTML = data.content.map((substance, i) => 
-                `<label for="his-${substance}"><input type="radio" name="waq-substance-his" id="his-${substance}"
-                    value="${data.message[i]}" ${i === 0 ? 'checked':''}>${data.message[i]}</label>`).join('');
+                `<label for="his-${escapeHtml(substance)}"><input type="radio" name="waq-substance-his" id="his-${escapeHtml(substance)}"
+                    value="${escapeHtml(data.message[i])}" ${i === 0 ? 'checked':''}>${escapeHtml(data.message[i])}</label>`).join('');
             // hideMap();
             const chartTitle = `Substance: ${data.message[0]}`;
             plotChart(projectName, plotContainer, data.content[0], 'substance', chartTitle, 'Time', data.message[0]);

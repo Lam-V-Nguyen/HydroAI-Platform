@@ -615,17 +615,7 @@
     <script src="https://cdn.jsdelivr.net/npm/flatpickr@4.6.13/dist/flatpickr.min.js"></script>
     <script src="https://cdn.plot.ly/plotly-2.26.1.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-    <script>
-        flatpickr(".datetime-interval", { 
-            noCalendar: true, enableSeconds: true, time_24hr: true,
-            enableTime: true, dateFormat: "H:i:S", 
-            defaultHour: 0, defaultMinute: 0, defaultSecond: 0
-        });
-        flatpickr(".datetime", {
-            enableTime: true, enableSeconds: true, time_24hr: true, dateFormat: "Y-m-d H:i:S", 
-            defaultHour: 0, defaultMinute: 0, defaultSecond: 0
-        });
-    </script>
+    <script src="/src_frontend/services/datePickers.js"></script>
     <script type="module" src="/src_frontend/services/hydManager.js"></script>
 </body>
 </html>

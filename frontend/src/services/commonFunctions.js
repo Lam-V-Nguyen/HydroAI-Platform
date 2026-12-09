@@ -27,6 +27,10 @@ const pendingRequests = new Map();
 
 let zIndex = 3000, activeProject = null;
 
+export function escapeHtml(v) {
+    return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
 export function startLoading(str = '') {
     const loadingContainer = document.querySelector('.loading-container');
     if (!loadingContainer) return;

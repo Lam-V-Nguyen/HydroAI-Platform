@@ -526,9 +526,9 @@ async function wflowmanager(map, meta, flowName, opts = {}){
         const info = meta.variables[name], lg = useLog(name);
         const at = (f) => lg ? Math.max(d.max / 1000, 1e-9) * Math.pow(1000, f) : d.min + f * (d.max - d.min);
         const fmt = (x) => Math.abs(x) >= 100 ? x.toFixed(0) : Math.abs(x) >= 1 ? x.toFixed(2) : x.toPrecision(2);
-        box.innerHTML = `<div class="legend-title">${info.description} · ${MODES[S.mode]}${lg ? " · log" : ""}</div>
+        box.innerHTML = `<div class="legend-title">${esc(info.description)} · ${MODES[S.mode]}${lg ? " · log" : ""}</div>
             <div class="ramp" style="background:linear-gradient(90deg,${RAMPS[d.ramp].join(",")})"></div>
-            <div class="ticks"><span>${fmt(at(0))}</span><span>${fmt(at(0.5))}</span><span>≥ ${fmt(at(1))} ${d.units}</span></div>`;
+            <div class="ticks"><span>${fmt(at(0))}</span><span>${fmt(at(0.5))}</span><span>≥ ${fmt(at(1))} ${esc(d.units ?? "")}</span></div>`;
     }
     let busy = false, again = false;
     async function refresh() {
