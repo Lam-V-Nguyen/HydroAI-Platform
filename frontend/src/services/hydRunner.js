@@ -1,4 +1,5 @@
-import { getProjectList, jsonLoader, appendToLog } from "./commonFunctions.js";
+import { getProjectList, jsonLoader, appendToLog, escapeHtml } from "./commonFunctions.js";
+import { getLastTimeZone } from "./constant.js";
 
 const $ = (id) => document.getElementById(id);
 const obj = { 
@@ -16,7 +17,7 @@ hydComponents();
 async function hydComponents() {
     const respond = await getProjectList('', 'input');
     if (respond.length === 0) { obj.scenarioSelector.innerHTML = `<option value="">--- No projects found ---</option>`; return; }
-    const options = respond.map(name => `<option value="${name}">${name}</option>`).join('');
+    const options = respond.map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('');
     const defaultOption = `<option value="" selected>--- No selected ---</option>`;
     obj.scenarioSelector.innerHTML = defaultOption + options; obj.showCheckbox.checked = false;
     obj.showCheckbox.addEventListener('change', (e) => { 
@@ -40,15 +41,16 @@ async function hydComponents() {
                 const data = await res.json();
                 obj.infoArea.value = ''; appendToLog(obj.infoArea, data.content || ''); lastOffsetHYD = data.offset;
             }
-            obj.showCheckbox.checked = true; HYDRunning = true;
+            obj.showCheckbox.checked = true; HYDRunning = true; setRunButton(true);
             // Run hydrodynamics simulation and Update logs every 10 seconds
             updateLogHYD(projectName, obj.progressbar, obj.infoArea, 10, logFile);
-        } else { obj.showCheckbox.checked = false; HYDRunning = false; }
+        } else { obj.showCheckbox.checked = false; HYDRunning = false; setRunButton(false); }
         showStatus(statusRes?.status, statusRes?.message ?? '', statusRes?.progress ?? 0);
         obj.checkboxContainer.style.display = 'block'; obj.showCheckbox.dispatchEvent(new Event('change'));
     });
     // Run new simulation
     obj.runBtn.addEventListener('click', async () => {
+        if (HYDRunning) { await stopSimulation(); return; }   // the button is "Stop Simulation" while running
         currentProject = obj.scenarioSelector.value;
         if (!currentProject || currentProject === '') { alert('Please select a scenario.'); return; }
         if (currentProject === 'demo') {
@@ -59,16 +61,16 @@ async function hydComponents() {
                 `Are you sure you want to move on?`
             )) { return; }
         }
-        // Check if HYD simulation is running
-        if (HYDRunning) { alert("Detected an HYD simulation is running. Please wait until it finishes."); return; }
         const statusRes = await jsonLoader('check_sim_status_hyd', { projectName: currentProject });
         if (statusRes.status === "running") { alert("HYD simulation is running."); return; }
         const res = await jsonLoader('check_folder', {projectName: currentProject, folder: 'output', key: 'hyd'});
         if (res.status === "ok") { if (!confirm("Output exists. Re-run will overwrite it. Continue?")) return; }
-        const start = await jsonLoader('start_sim_hyd', { projectName: currentProject, log_file: logFile });
+        const start = await jsonLoader('start_sim_hyd', { 
+            projectName: currentProject, log_file: logFile, timeZone: getLastTimeZone() 
+        });
         if (!start || start.status === "error") { showStatus('error', start?.message || 'Could not start the HYD simulation.'); alert(start?.message || 'Could not start the HYD simulation.'); return; }
         showStatus('running', 'Preparing data for the HYD simulation...', 0);
-        obj.infoArea.value = ''; lastOffsetHYD = 0; HYDRunning = true;
+        obj.infoArea.value = ''; lastOffsetHYD = 0; HYDRunning = true; setRunButton(true);
         obj.showCheckbox.checked = true; obj.showCheckbox.dispatchEvent(new Event('change'));   // show the log
         updateLogHYD(currentProject, obj.progressbar, obj.infoArea, 3, logFile);
     });
@@ -115,6 +117,30 @@ async function handleSmallFlowLinks(project, message) {
     if (confirm(`Grid repaired.\n${res.message}\n\nRun the HYD simulation again now?`)) obj.runBtn.click();
 }
 
+// Run button: blue "Run Simulation" when idle, red "Stop Simulation" while a simulation runs
+function setRunButton(running) {
+    obj.runBtn.textContent = running ? 'Stop Simulation' : 'Run Simulation';
+    obj.runBtn.classList.toggle('stop-button', running);
+    obj.runBtn.disabled = false;
+}
+
+async function stopSimulation() {
+    const project = activeHYDProject || obj.scenarioSelector.value;
+    if (!project) return;
+    if (!confirm(`Stop the HYD simulation of scenario '${project}'?\nThe outputs of this run will be incomplete.`)) return;
+    obj.runBtn.disabled = true; obj.runBtn.textContent = 'Stopping...';
+    let res = null;
+    try { res = await jsonLoader('stop_sim_hyd', { projectName: project }); } catch (error) { res = null; }
+    if (!res || res.status === 'error') {
+        obj.runBtn.disabled = false; obj.runBtn.textContent = 'Stop Simulation';
+        alert(res?.message || 'Could not stop the HYD simulation.'); return;
+    }
+    if (res.status === 'stopped') {                         // was still queued: nothing to wait for
+        stopPolling(); HYDRunning = false; setRunButton(false);
+        showStatus('stopped', res.message, 0); appendToLog(obj.infoArea, `\n[STOPPED] ${res.message}\n`);
+    }
+}
+
 function stopPolling() { if (logIntervalHYD) { clearInterval(logIntervalHYD); logIntervalHYD = null; } }
 
 function updateLogHYD(hydProject, progress_bar, info, seconds, log_file){
@@ -132,7 +158,7 @@ function updateLogHYD(hydProject, progress_bar, info, seconds, log_file){
             if (running) { showStatus(statusRes.status, statusRes.message, statusRes.progress); }
             await fetchLogTail(hydProject, info, log_file).catch(() => {});   // log first, so it is complete
             if (!running) {
-                stopPolling(); HYDRunning = false;
+                stopPolling(); HYDRunning = false; setRunButton(false);
                 const failed = statusRes.status === 'failed' || statusRes.status === 'error';
                 showStatus(statusRes.status, statusRes.message, failed ? progress_bar.value : statusRes.progress);
                 // the backend already wrote the final message into the log -> only add it when it is missing
@@ -150,7 +176,7 @@ function updateLogHYD(hydProject, progress_bar, info, seconds, log_file){
             failures += 1;
             console.error('check_sim_status_hyd:', error);
             if (failures >= 3) {
-                stopPolling(); HYDRunning = false;
+                stopPolling(); HYDRunning = false; setRunButton(false);
                 showStatus('error', `Lost contact with the server while checking the HYD simulation: ${error.message || error}`);
             }
         } finally { busy = false; }

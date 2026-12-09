@@ -10,8 +10,7 @@ router = APIRouter()
 
 
 @router.post("/select_hyd")
-async def select_hyd(request: Request, user=Depends(functions.basic_auth)):
-    body = await request.json()
+def select_hyd(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     project_name, _ = functions.project_definer(body.get('projectName'), user)
     folder, time_zone = [PROJECT_ROOT, project_name, "DFM_DELWAQ", 'FlowFM.hyd'], body.get('timeZone')
     path = os.path.normpath(os.path.join(*folder))
@@ -21,9 +20,8 @@ async def select_hyd(request: Request, user=Depends(functions.basic_auth)):
     return JSONResponse({"status": 'error', "message": message})
 
 @router.post("/load_waq")
-async def load_waq(request: Request, user=Depends(functions.basic_auth)):
+async def load_waq(body: dict = Depends(functions.json_body),user=Depends(functions.basic_auth)):
     try:
-        body = await request.json()
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         folder = [PROJECT_ROOT, project_name, "output", 'scenarios', f"{body.get('waqName')}.json"]
         path, data, time_zone = os.path.normpath(os.path.join(*folder)), {}, body.get('timeZone')
@@ -115,9 +113,8 @@ async def delete_waq(request: Request, user=Depends(functions.basic_auth)):
             except asyncio.CancelledError: pass
 
 @router.post("/select_waq")
-async def select_waq(request: Request, user=Depends(functions.basic_auth)):
+def select_waq(body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
     try:
-        body = await request.json()
         project_name, _ = functions.project_definer(body.get('projectName'), user)
         folder = [PROJECT_ROOT, project_name, "output", 'scenarios']
         path = os.path.normpath(os.path.join(*folder))
@@ -127,9 +124,8 @@ async def select_waq(request: Request, user=Depends(functions.basic_auth)):
     except Exception as e: functions.error('/select_waq', e)
 
 @router.post("/wq_time_from_waq")
-async def wq_time_from_waq(request: Request):
+def wq_time_from_waq(body: dict = Depends(functions.json_body)):
     try:
-        body = await request.json()
         key = body.get('key')
         if key == 'Simple_Oxygen': from_ = ['NH4', 'CBOD5', 'OXY', 'SOD']
         elif key == 'Oxygen_BOD': from_ = ['OXY', 'CBOD5']
@@ -155,9 +151,8 @@ async def wq_time_from_waq(request: Request):
     except Exception as e: functions.error('/wq_time_from_waq', e)
 
 @router.post("/wq_time_to_waq")
-async def wq_time(request: Request):
+def wq_time(body: dict = Depends(functions.json_body)):
     try:
-        body = await request.json()
         load_data, time_data = body.get('loadsData'), body.get('timeData')
         folder, time_zone = body.get('folderName'), body.get('timeZone')
         # Check whether the location in time-series is in the load data

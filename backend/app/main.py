@@ -16,8 +16,7 @@ for _p in (backend_dir, app_dir):
 
 # Import internally backend modules
 from config import SOURCE_BACKEND, SOURCE_FRONTEND, lifespan, IS_PROD, ALLOWED_HOSTS
-from services import hyd_router, process_router, \
-    project_router, route_page, data_router, flow_router, \
+from services import hyd_router, process_router, project_router, route_page, data_router, flow_router, \
     grid_router, sim_router, calibration_router, waq_router, \
     movement_router, dashboard_router, wflow3D_router, auth_router, security, functions
 
@@ -35,26 +34,21 @@ app.mount("/src_frontend", StaticFiles(directory=SOURCE_FRONTEND), name="src_fro
 app.mount("/src_backend", StaticFiles(directory=SOURCE_BACKEND), name="src_backend")
 
 # Public routes: home page (redirects to /login), sign-in / admin pages (check permissions themselves)
-app.include_router(route_page.router)
-app.include_router(auth_router.router)
+public_routers = [route_page.router, auth_router.router]
+for router in public_routers:
+    app.include_router(router)
 
 # EVERY other router requires a signed-in user at router level -> no route can miss authentication.
 # (Routes that already declare `user=Depends(functions.basic_auth)` are not checked twice: FastAPI caches dependencies per request.)
-protected_routers = [
-    project_router.router, data_router.router,
-    grid_router.router, hyd_router.router, process_router.router,
-    sim_router.router, waq_router.router, flow_router.router,
-    calibration_router.router, movement_router.router,
-    dashboard_router.router, wflow3D_router.router
-]
+protected_routers = [project_router.router, data_router.router, grid_router.router, hyd_router.router, process_router.router,
+    sim_router.router, waq_router.router, flow_router.router, calibration_router.router, movement_router.router,
+    dashboard_router.router, wflow3D_router.router]
 for router in protected_routers:
     app.include_router(router, dependencies=[Depends(functions.basic_auth)])
-
 
 if __name__ == "__main__":
     # Development: python app/main.py (auto-reload on code changes).
     # Production: do NOT use this – run as a service (deploy/windows or deploy/linux):
     #   uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1 --proxy-headers --forwarded-allow-ips 127.0.0.1
     uvicorn.run("app.main:app", host="127.0.0.1", port=8000, reload=not IS_PROD,
-        reload_dirs=[os.path.dirname(os.path.abspath(__file__))], proxy_headers=True, forwarded_allow_ips="127.0.0.1"
-    )
+        reload_dirs=[os.path.dirname(os.path.abspath(__file__))], proxy_headers=True, forwarded_allow_ips="127.0.0.1")

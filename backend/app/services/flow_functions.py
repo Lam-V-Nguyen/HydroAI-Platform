@@ -40,10 +40,8 @@ class StreamToLogger:
         if not self.log_path: return
         # Format exactly like logging.Formatter
         formatter = logging.Formatter("%(asctime)s - %(levelname)s - %(message)s")
-        record = logging.LogRecord(
-            name=self.logger.name, level=self.level, pathname="",
-            lineno=0, msg=progress, args=(), exc_info=None
-        )
+        record = logging.LogRecord(name=self.logger.name, level=self.level, pathname="",
+            lineno=0, msg=progress, args=(), exc_info=None)
         new_line = formatter.format(record)
         try:
             with open(self.log_path, "r+", encoding="utf-8") as f:
@@ -51,14 +49,11 @@ class StreamToLogger:
                 progress_index = None
                 for i in range(len(lines) - 1, -1, -1):
                     if self.PROGRESS_PATTERN.search(lines[i]):
-                        progress_index = i
-                        break
+                        progress_index = i; break
                 if progress_index is not None:
                     lines[progress_index] = new_line + "\n"
                 else: lines.append(new_line + "\n")
-                f.seek(0)
-                f.writelines(lines)
-                f.truncate()
+                f.seek(0); f.writelines(lines); f.truncate()
         except OSError: pass
     def flush(self):
         pass
@@ -92,10 +87,12 @@ class Regridder:
             sx, sy = to_m.transform(lon2d.ravel(), lat2d.ravel())
             self.tree = KDTree(np.column_stack([sx, sy]))
             self.dem_to_m = Transformer.from_crs(self.crs, self.metric, always_xy=True)
+    
     def describe(self):
         if self.single:
             return "1 ERA5 point -> uniform value over the whole grid"
         return f"{self.nlat}×{self.nlon} ERA5 points -> {self.method} interpolation (k={self.k})"
+    
     @staticmethod
     def _axis(values, coords):
         order = np.argsort(coords); asc = coords[order]; n = asc.size
@@ -105,6 +102,7 @@ class Regridder:
         f = np.interp(values, asc, np.arange(n, dtype="float64"))
         i0 = np.clip(np.floor(f).astype(np.int64), 0, n - 2)
         return order[i0], order[i0 + 1], f - i0
+    
     def _compute(self, r0, r1):
         xx, yy = np.meshgrid(self.x, self.y[r0:r1])
         if self.single:
@@ -135,6 +133,7 @@ class Regridder:
                     axis=1).astype(np.float32)
         zi = None if self.z_src is None else (self.z_src[idx] * w).sum(axis=1).astype(np.float32)
         return idx, w, zi
+    
     def get(self, r0, r1):
         key = (r0, r1)
         with self._lock:
@@ -155,6 +154,7 @@ class Regridder:
             if zi is not None: np.save(base + "_z.npy", zi)
             np.save(base + "_w.npy", w)
         return idx, w, zi
+    
     def apply(self, src, idx, w, rows, nx):
         t = src.shape[0]
         if self.single:
@@ -199,10 +199,7 @@ def write_geotif(array, profile, output_path, nodata=constants.NODATA_DEM, units
         array[np.isnan(array)] = nodata
         array = array.astype(profile["dtype"])
         output_profile = profile.copy()
-        output_profile.update({
-            "driver": "GTiff", "count": 1,
-            "dtype": array.dtype, "nodata": nodata
-        })
+        output_profile.update({"driver": "GTiff", "count": 1, "dtype": array.dtype, "nodata": nodata})
         with rasterio.open(temp_path, "w", **output_profile) as dst:
             dst.write(array, 1)
             if units: dst.update_tags(units=units)
@@ -253,13 +250,9 @@ def setup_logger(name, log_path: str):
         logger.removeHandler(handler)
         handler.flush(); handler.close()
     # Create a new file handler
-    file_handler = logging.FileHandler(
-        log_path, mode="a", encoding="utf-8", delay=False
-    )
+    file_handler = logging.FileHandler(log_path, mode="a", encoding="utf-8", delay=False)
     file_handler.setLevel(logging.INFO)
-    file_handler.setFormatter(
-        logging.Formatter("%(asctime)s - %(levelname)s - %(message)s")
-    )
+    file_handler.setFormatter(logging.Formatter("%(asctime)s - %(levelname)s - %(message)s"))
     logger.addHandler(file_handler)
     logger.info("Logger initialized: %s", log_path)
     file_handler.flush()
@@ -310,7 +303,7 @@ def weather_downloader(project_name, flow_name, processes, process_key,
             logger.removeHandler(h)
 
 def soil_downloader(project_name:str, processes:dict, process_key:str, flow_name:str, 
-    soil_source:str, water:str, dtm_path:str, catchment_path:str, log_file:str):
+    soil_source:str, water:str, dtm_path:str, catchment_path:str, log_file:str, pad:float=0.01):
     project_dir = os.path.normpath(os.path.join(PROJECT_ROOT, project_name))
     flow_dir = os.path.normpath(os.path.join(project_dir, "flows", flow_name))
     soil_dir = os.path.normpath(os.path.join(flow_dir, "soil"))
@@ -338,29 +331,23 @@ def soil_downloader(project_name:str, processes:dict, process_key:str, flow_name
             catchment_projected = catchment.to_crs(crs)
             buffer = max(abs(resolution_x), abs(resolution_y))
             catchment_buffer = catchment_projected.buffer(buffer)
-            catch_array = rasterize(
-                shapes=[geom for geom in catchment_buffer.geometry], dtype=np.uint8,
-                out_shape=(height, width), transform=transform, fill=0, default_value=1
-            )
+            catch_array = rasterize(shapes=[geom for geom in catchment_buffer.geometry], dtype=np.uint8,
+                out_shape=(height, width), transform=transform, fill=0, default_value=1)
         else:
             valid_mask = ~np.ma.getmaskarray(dtm)
             if nodata is None: valid_mask = np.isfinite(dtm.data)
             polygons = [shape(geom)
                 for geom, value in shapes(
                     valid_mask.astype(np.uint8), mask=valid_mask, transform=transform
-                ) if value == 1
-            ]
+                ) if value == 1]
             if not polygons:
                 logger.error(f"DTM has no valid cells: {dtm_path}")
                 raise ValueError(f"DTM has no valid cells: {dtm_path}")
             catchment_buffer = gpd.GeoDataFrame(geometry=[gpd.GeoSeries(polygons).union_all()], crs=crs)
-            catch_array = rasterize(
-                shapes=catchment_buffer.geometry, out_shape=(height, width),
-                transform=transform, dtype=np.uint8, fill=0, default_value=1
-            )
+            catch_array = rasterize(shapes=catchment_buffer.geometry, out_shape=(height, width),
+                transform=transform, dtype=np.uint8, fill=0, default_value=1)
         mask_catchment: np.ndarray = np.asarray(catch_array == 1, dtype=np.bool_)
         catchment_buffer_wgs84 = catchment_buffer.to_crs("EPSG:4326")
-        pad = 0.01
         min_lon, min_lat, max_lon, max_lat = catchment_buffer_wgs84.total_bounds
         water_path, mask_lake = os.path.normpath(os.path.join(flow_dir, 'water_area', water)), None
         if water and os.path.exists(water_path) and os.path.getsize(water_path) > 0:
@@ -375,14 +362,10 @@ def soil_downloader(project_name:str, processes:dict, process_key:str, flow_name
             result = rioxarray.open_rasterio(url)
             if isinstance(result, list): src = result[0]
             else: src = result
-            data_xr = src.rio.clip_box(
-                minx=min_lon-pad, miny=min_lat-pad, maxx=max_lon+pad, maxy=max_lat+pad
-            )
+            data_xr = src.rio.clip_box(minx=min_lon-pad, miny=min_lat-pad, maxx=max_lon+pad, maxy=max_lat+pad)
             data_xr = data_xr.rio.reproject_match(ref, resampling=Resampling.nearest)
-            isric_nodata = data_xr.rio.nodata
-            data_xr = data_xr.load()
-            arr = data_xr[0].values.astype(np.float64)
-            valid = np.isfinite(arr)
+            isric_nodata = data_xr.rio.nodata; data_xr = data_xr.load()
+            arr = data_xr[0].values.astype(np.float64); valid = np.isfinite(arr)
             if isric_nodata is not None: valid &= arr != isric_nodata
             if not valid.any():
                 logger.error(f"No valid ISRIC data in area: {url}")
@@ -434,9 +417,7 @@ def soil_downloader(project_name:str, processes:dict, process_key:str, flow_name
             logger.error(f"Unsupported soil_source: {soil_source}")
             raise ValueError(f"Unsupported soil_source: {soil_source}")
         logger.handlers[0].flush()
-        processes[process_key] = {
-            "status": "finished", "message": "\nSoil data downloaded successfully.\n\n"
-        }
+        processes[process_key] = {"status": "finished", "message": "\nSoil data downloaded successfully.\n\n"}
     except Exception as e:
         if logger: logger.exception("Data download failed.")
         processes[process_key] = {"status": "failed", "message": str(e)}
@@ -468,8 +449,7 @@ def _sample_midpoints(geoms, arr, transform):
 def _river_from_streams(flw, stream_mask, rivwth, rivdph, crs, transform, outlet_idx):
     feats = flw.streams(mask=stream_mask)
     gdf = gpd.GeoDataFrame.from_features(feats, crs=crs) if feats else gpd.GeoDataFrame(geometry=[], crs=crs)
-    if not gdf.empty:
-        gdf = gdf[gdf.geometry.notna() & (gdf.geometry.length > 0)].reset_index(drop=True)
+    if not gdf.empty: gdf = gdf[gdf.geometry.notna() & (gdf.geometry.length > 0)].reset_index(drop=True)
     if gdf.empty:
         r, c = outlet_idx; x0, y0 = transform * (c + 0.5, r + 0.5); half = abs(transform.a) / 2
         gdf = gpd.GeoDataFrame(geometry=[LineString([(x0 - half, y0), (x0 + half, y0)])], crs=crs)
@@ -540,7 +520,7 @@ def hydro_creator(directory:str, dem_path:str, area_km2:float, logger:logging.Lo
     strord_array = flw.stream_order(type='strahler', mask=stream_mask)
     strord_array = np.where(
         valid & basins_mask & (strord_array != 255), strord_array, constants.NODATA_INT
-        ).astype(np.int16)
+    ).astype(np.int16)
     logger.info("Creating upstream grid...")
     upstream_array = flw.upstream_area(unit='cell')
     uparea_out = np.where(valid & (uparea_array >= 0), uparea_array, nodata).astype(np.float32)
@@ -578,16 +558,14 @@ def hydro_creator(directory:str, dem_path:str, area_km2:float, logger:logging.Lo
         if os.path.exists(river_path): os.remove(river_path)
         gdf_auto.to_file(river_path, driver="GPKG")
         logger.warning(f"No uploaded river – generated {len(gdf_auto)} river segment(s) from DEM: {river_path}")
-    files_float = {
-        'elevtn.tif': [elevtn_array, nodata, np.float32],
+    files_float = {'elevtn.tif': [elevtn_array, nodata, np.float32],
         'flwdir.tif': [flwdir_array, constants.NODATA_FLWDR, np.uint8],
         'lndslp.tif': [slope_array, nodata, np.float32],
         'basins.tif': [basins_array, constants.NODATA_INT, np.int32],
         'uparea.tif': [uparea_out, nodata, np.float32],
         'strord.tif': [strord_array, constants.NODATA_INT, np.int16],
         'upgrid.tif': [upstream_array, constants.NODATA_INT, np.int32],
-        'rivwth.tif': [rivwth_array, nodata, np.float32]
-    }
+        'rivwth.tif': [rivwth_array, nodata, np.float32]}
     profile_writer = profile.copy()
     for file, array in files_float.items():
         profile_writer.update({'dtype': array[2]})
@@ -699,7 +677,7 @@ def _safe_rmtree(path, max_retries=5, delay=1.0, logger=None):
                     os.chmod(path, stat.S_IWRITE)
                     func(path)
                 except Exception: pass
-            shutil.rmtree(path, onerror=_on_error)
+            shutil.rmtree(path, onexc=_on_error)
             _log(f"Deleted {path}")
             return True
         except PermissionError as e:
@@ -733,21 +711,17 @@ def _cleanup_model(model, logger=None):
                 try: 
                     data.close()
                     _log(f"Closed {attr}.data")
-                except Exception as e:
-                    _log(f"Error closing {attr}.data: {e}")
+                except Exception as e: _log(f"Error closing {attr}.data: {e}")
         try:
             dc = getattr(model, '_data_catalog', None)
-            if dc is not None and hasattr(dc, "close"):
-                dc.close()
+            if dc is not None and hasattr(dc, "close"): dc.close()
         except Exception: pass
         if hasattr(model, "_datasets"):
             try:
                 for ds in model._datasets.values():
-                    if hasattr(ds, "close"):
-                        ds.close()
+                    if hasattr(ds, "close"): ds.close()
             except Exception: pass
-    except Exception as e:
-        _log(f"Cleanup model error: {e}")
+    except Exception as e: _log(f"Cleanup model error: {e}")
     finally:
         try: del model
         except Exception: pass
@@ -851,11 +825,9 @@ def prepare_hydromt(project_name, flow_name, model_folder, start, end, step, tim
         logger.info(f"Prepare HydroMT completed.")
         logger.handlers[0].flush()
     except Exception as e:
-        logger.exception("Prepare HydroMT failed: %s", e)
-        error = e
+        logger.exception("Prepare HydroMT failed: %s", e); error = e
     finally:
-        _cleanup_model(model, logger)
-        model = None
+        _cleanup_model(model, logger); model = None
         for h in logger.handlers:
             try: h.flush()
             except Exception: pass
@@ -896,8 +868,7 @@ def run_hydromt(project_name: str, flow_name:str, model_folder:str, log_path:str
             process = subprocess.Popen(
                 cmd, cwd=model_dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
                 encoding="utf-8", errors="replace",    # Wflow.jl prints UTF-8 (progress bar "█"); Windows would decode cp1252
-                env=env, **cpu_slots.popen_kwargs()
-            )
+                env=env, **cpu_slots.popen_kwargs())
             cpu_slots.solver_priority(process.pid); lease.attach(process.pid)
             if process.stdout is None: 
                 raise RuntimeError("stdout is not available; did you pass stdout=PIPE?")
@@ -905,14 +876,12 @@ def run_hydromt(project_name: str, flow_name:str, model_folder:str, log_path:str
                 logger.info(line.strip()); logger.handlers[0].flush()
             process.wait(); logger.info("=" * 36)
         finally: lease.release()                     # cores back to the server pool
-        if process.returncode == 0:
-            logger.info(f"Run HydroMT completed successfully.")
+        if process.returncode == 0: logger.info(f"Run HydroMT completed successfully.")
         else: 
             logger.info(f"Run HydroMT failed.")
             error = RuntimeError(f"wflow_cli exited with code: {process.returncode}")
         logger.info("=" * 36); logger.handlers[0].flush()
-    except Exception as e:
-        logger.exception("Prepare HydroMT failed: %s", e); error = e
+    except Exception as e: logger.exception("Prepare HydroMT failed: %s", e); error = e
     finally:
         for h in logger.handlers[:]:
             try: h.flush()
@@ -982,8 +951,7 @@ def wflow_run(project_name:str, processes:dict, process_key:str, flow_name:str, 
                 dropped = prepare_hydromt(project_name, flow_name, model_folder, 
                     start, end, step, time_zone, data_lib, region, uparea,
                     resolution, soil_layers, params_input, params_output, log_path,
-                    lulc_function, lulc_mapping_fn, lai_fn, logger
-                )
+                    lulc_function, lulc_mapping_fn, lai_fn, logger)
                 if dropped: processes[process_key] = {"status": "failed", "message": dropped}
                 prepare_ok = True
                 # Check parameters
@@ -1006,10 +974,8 @@ def wflow_run(project_name:str, processes:dict, process_key:str, flow_name:str, 
                 logger.info("Process completed. Stopping candidate iteration."); logger.info("="*70); break
             except Exception as e:
                 logger.exception("Run HydroMT failed for candidate '%s'.",temp_name )
-                candidate_results.append({
-                    "point": temp_name, "lat": temp_lat, "lon": temp_lon,
-                    "status": "failed", "error": str(e), "traceback": traceback.format_exc()
-                })
+                candidate_results.append({"point": temp_name, "lat": temp_lat, "lon": temp_lon,
+                    "status": "failed", "error": str(e), "traceback": traceback.format_exc()})
                 if not prepare_ok:
                     logger.error(f"Prepare data for hydromt failed - Skipping run_hydromt for candidate '{temp_name}'.")
                     logger.info("=" * 70); logger.info("")
@@ -1017,26 +983,17 @@ def wflow_run(project_name:str, processes:dict, process_key:str, flow_name:str, 
         if success_point is not None:
             processes[process_key] = { "status": "finished",
                 "message": f"\n\nProcess completed successfully with candidate '{success_point}'.\n"
-                    f"Total candidates tried: {len(candidate_results)}.",
-                "success_point": success_point, "results": candidate_results,
-            }
+                    f"Total candidates tried: {len(candidate_results)}.", "success_point": success_point, "results": candidate_results}
         else:
             n_failed = len(candidate_results)
-            last_error = (
-                candidate_results[-1].get("error", "Unknown error") if candidate_results else "No candidate was processed."
-            )
-            processes[process_key] = {
-                "status": "failed", "message": (
-                    f"All {n_failed} candidates failed. No valid model could be run.\n"f"Last error: {last_error}"
-                ), "results": candidate_results,
-            }
-    except Exception as e:
-        processes[process_key] = {"status": "failed", "message": str(e)}
+            last_error = (candidate_results[-1].get("error", "Unknown error") if candidate_results else "No candidate was processed.")
+            processes[process_key] = {"status": "failed", 
+                "message": f"All {n_failed} candidates failed. No valid model could be run.\n"f"Last error: {last_error}", "results": candidate_results}
+    except Exception as e: processes[process_key] = {"status": "failed", "message": str(e)}
     finally:
         try:
             client = get_client(); client.close()
         except Exception: pass
-        gc.collect()
-        sys.stdout, sys.stderr = old_stdout, old_stderr
+        gc.collect(); sys.stdout, sys.stderr = old_stdout, old_stderr
         for h in logger.handlers[:]:
             h.close(); logger.removeHandler(h)

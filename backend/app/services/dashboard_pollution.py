@@ -71,8 +71,7 @@ def _volume_like(ds, da, tidx):
     return None
 
 def _waq_conc(pr: ProjectResults, name: str, layer: str, tidx, n_waq: int):
-    ds = pr.ds("waq_map")
-    da = ds[name]
+    ds = pr.ds("waq_map"); da = ds[name]
     ld = layer_dim(da, exclude=[d for d in (time_dim(da), face_dim(da)) if d])
     layered = bool(ld) and ld in da.dims
     if layer == "max":
@@ -97,24 +96,75 @@ def _waq_layers(pr: ProjectResults) -> int:
         if time_dim(da) and face_dim(da) and len(da.dims) >= 3: return _n_layers(da)
     return 1
 
+def _max_water_depth(pr: ProjectResults) -> float | None:
+    """Deepest point of the model (m, positive), from the bed level of the HYD / WAQ map, else from the HYD z-layers."""
+    for key in ("hyd_map", "waq_map"):
+        ds = pr.ds(key)
+        if ds is None: continue
+        for vn in ("mesh2d_flowelem_bl", "mesh2d_bedlevel", "mesh2d_bl"):
+            if vn in ds.variables:
+                v = np.asarray(ds[vn].values, float); v = v[np.isfinite(v) & (v > constants.FILL_LIMIT)]
+                if v.size and v.min() < 0: return float(-v.min())
+    ds = pr.ds("hyd_map")
+    if ds is not None and "mesh2d_layer_z" in ds.variables:
+        z = np.asarray(ds["mesh2d_layer_z"].values, float); z = z[np.isfinite(z)]
+        if z.size: return float(abs(z.min()) + (abs(z[1] - z[0]) / 2 if z.size > 1 else 0))
+    return None
+
+def _waq_sigma_fracs(pr: ProjectResults, n_waq: int) -> np.ndarray:
+    """Relative depth (0-1, from the surface) of the centre of each WAQ sigma layer (0 = surface)."""
+    ds = pr.ds("waq_map")
+    if ds is not None and "mesh2d_layer_dlwq" in ds.variables:
+        f = np.sort(np.abs(np.asarray(ds["mesh2d_layer_dlwq"].values, float)))
+        if f.size == n_waq and np.all((f > 0) & (f <= 1)): return f
+    return (np.arange(n_waq) + 0.5) / n_waq                                # equal sigma layers
+
+def _hyd_z_depths(pr: ProjectResults) -> np.ndarray | None:
+    """Depth (m below the surface, surface first) of the HYD z-layer centres, or None for a sigma-layer model."""
+    ds = pr.ds("hyd_map")
+    if ds is None or "mesh2d_layer_z" not in ds.variables or "mesh2d_layer_sigma" in ds.variables: return None
+    z = np.asarray(ds["mesh2d_layer_z"].values, float); z = z[np.isfinite(z)]
+    return np.sort(np.abs(z)) if z.size else None
+
+def _waq_layer_labels(pr: ProjectResults, n_waq: int) -> list[str]:
+    """Labels of the WAQ layers (0 = surface).
+    z-layer model (WAQ layers = HYD z-layers): every layer lies at a FIXED depth everywhere ->
+        'Layer 1 (surface) · ≈ 2.0 m deep'. In a shallow cell the deeper layers are below the bed (not drawn).
+    sigma-layer model: the layers follow the water depth ->
+        'Layer 1 (surface) · σ 5% of depth · ≈ 5.0 m at deepest point'."""
+    z = _hyd_z_depths(pr)
+    if z is not None:
+        if z.size != n_waq:                                    # other layering than HYD: from the WAQ layer fractions
+            h = _max_water_depth(pr)
+            z = _waq_sigma_fracs(pr, n_waq) * h if h else None
+        if z is not None:
+            return [f"Layer {k + 1}" + (" (surface)" if k == 0 else " (deepest)" if k == n_waq - 1 else "")
+                + f" · ≈ {round(float(d), 1):g} m deep" for k, d in enumerate(z)]
+    fracs, h = _waq_sigma_fracs(pr, n_waq), _max_water_depth(pr)
+    out = []
+    for k, f in enumerate(fracs):
+        note = " (surface)" if k == 0 else " (bottom)" if k == n_waq - 1 else ""
+        txt = f"Layer {k + 1}{note} · σ {round(float(f) * 100, 1):g}% of depth"
+        if h: txt += f" · ≈ {round(float(f) * h, 1)} m at deepest point"
+        out.append(txt)
+    return out
+
 # Status / init
 def pollution_status(project: str) -> dict:
     pr = ProjectResults(project)
     if not pr.paths.get("waq_map"):
-        return {"available": False, "ready": False, "reason": "No WAQ map output yet – run a water-quality (WAQ) simulation first."}
+        return {"available": False, "ready": False, "reason": "No WAQ map output yet - run a water-quality (WAQ) simulation first."}
     if not pr.paths.get("hyd_map"):
-        return {"available": False, "ready": False, "reason": "No HYD map output – the pollutant layer needs the HYD mesh and velocities."}
+        return {"available": False, "ready": False, "reason": "No HYD map output - the pollutant layer needs the HYD mesh and velocities."}
     if not pr.map_variables("waq"):
         return {"available": False, "ready": False, "reason": "The WAQ map file has no substance on the model grid."}
     vel = _velocity_vars(pr.ds("hyd_map"), "layer") is not None
     return {"available": True, "ready": True, "has_velocity": vel,
-        "reason": None if vel else "HYD map has no velocities (mesh2d_ucx/ucy): only concentrations are shown."
-    }
+        "reason": None if vel else "HYD map has no velocities (mesh2d_ucx/ucy): only concentrations are shown."}
 
 def _particle_grid(pr: ProjectResults) -> dict:
     """Regular lon/lat grid covering the domain + the computational cell containing each cell centre (for particles)."""
-    mesh = pr.mesh()
-    path = pr.paths.get(mesh["source"]) if mesh else None
+    mesh = pr.mesh(); path = pr.paths.get(mesh["source"]) if mesh else None
     key = f"{path}|{_mtime(path)}"
     with _GUARD:
         if key in _GRID_CACHE: return _GRID_CACHE[key]
@@ -138,8 +188,7 @@ def _particle_grid(pr: ProjectResults) -> dict:
     face_of[p_idx] = np.asarray(faces, np.int64)[t_idx]
     cells = np.nonzero(face_of >= 0)[0]
     out = {"grid": {"nx": nx, "ny": ny, "lon0": float(lon0), "lat0": float(lat0), 
-        "dlon": float(dlon), "dlat": float(dlat)}, "cells": cells.tolist(), "cell_face": face_of[cells].tolist()
-    }
+        "dlon": float(dlon), "dlat": float(dlat)}, "cells": cells.tolist(), "cell_face": face_of[cells].tolist()}
     with _GUARD: _GRID_CACHE[key] = out
     return out
 
@@ -151,14 +200,11 @@ def pollution_init(project: str) -> dict:
     n_waq = _waq_layers(pr)
     layers = [("max", "Max over depth"), ("average", "Depth average")] if n_waq > 1 else [("average", "Depth average")]
     if n_waq > 1:
-        layers += [(str(k), f"Layer {k + 1}" + (" (surface)" if k == 0 else " (bottom)" 
-            if k == n_waq - 1 else "")) for k in range(n_waq)
-        ]
+        layers += [(str(k), v) for k, v in enumerate(_waq_layer_labels(pr, n_waq))]
     substances = [{"name": v["name"], "label": v["label"], "unit": v["unit"], "layered": v["layered"]}
-                  for v in pr.map_variables("waq")]
+        for v in pr.map_variables("waq")]
     return {"substances": substances, "layers": layers, "n_layers": n_waq,
-        "times": [_iso(t) for t in pr.times("waq")], "has_velocity": st["has_velocity"], **_particle_grid(pr)
-    }
+        "times": [_iso(t) for t in pr.times("waq")], "has_velocity": st["has_velocity"], **_particle_grid(pr)}
 
 # Fixed scales over the whole simulation
 def _steps(n: int) -> np.ndarray:
@@ -210,10 +256,8 @@ def pollution_frame(project: str, name: str, layer: str, when) -> dict:
     th = pr.time_index("hyd", t_waq)
     u, v = _hyd_velocity(pr, layer, th, n_waq)
     out = {"name": name, **var_meta("waq", name), "layer": layer, "time": _iso(t_waq), "index": int(tw),
-        "conc": _b64(conc), "cmax": _conc_max(pr, name, layer, n_waq), "n_faces": int(conc.size)
-    }
+        "conc": _b64(conc), "cmax": _conc_max(pr, name, layer, n_waq), "n_faces": int(conc.size)}
     if u is not None:
         out.update({"hyd_time": _iso(pr.times("hyd")[th]), "u": _b64(u.ravel()), 
-            "v": _b64(v.ravel()), "speed_max": _speed_max(pr, layer, n_waq)
-        })
+            "v": _b64(v.ravel()), "speed_max": _speed_max(pr, layer, n_waq)})
     return out

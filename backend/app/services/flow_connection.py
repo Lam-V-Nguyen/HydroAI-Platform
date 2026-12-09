@@ -18,8 +18,7 @@ class NpyRows:
         with open(path, "rb") as f:
             version = np.lib.format.read_magic(f)
             reader = np.lib.format.read_array_header_1_0 if version == (1, 0) else np.lib.format.read_array_header_2_0
-            self.shape, _, dtype = reader(f)
-            self.offset = f.tell()
+            self.shape, _, dtype = reader(f); self.offset = f.tell()
         self.dtype = np.dtype(dtype)
         self.row_bytes = int(np.prod(self.shape[1:])) * self.dtype.itemsize
     def row_bytes_at(self, i):
@@ -30,8 +29,7 @@ class NpyRows:
         m = np.load(self.path, mmap_mode="r")
         try: return np.array(m[:, j], dtype=np.float32)
         finally:
-            mm = getattr(m, "_mmap", None)
-            del m
+            mm = getattr(m, "_mmap", None); del m
             if mm is not None: mm.close()
     def iter_chunks(self, chunk=96):
         m = np.load(self.path, mmap_mode="r")
@@ -39,8 +37,7 @@ class NpyRows:
             for k in range(0, self.shape[0], chunk):
                 yield np.array(m[k:k + chunk], dtype=np.float32)
         finally:
-            mm = getattr(m, "_mmap", None)
-            del m
+            mm = getattr(m, "_mmap", None); del m
             if mm is not None: mm.close()
 
 def wflow_dir(project_name, flow_name, model_folder=None):
@@ -142,13 +139,11 @@ def model_paths(model_dir, view_dir=constants.VIEW_DIR):
         cfg = {**cfg, "output": run_cfg.get("output", cfg.get("output", {}))}
     grid_name = (cfg.get("output", {}).get("netcdf_grid") or {}).get("path", "output.nc")
     static_name = (cfg.get("input", {}) or {}).get("path_static", "static_grid.nc")
-    return {
-        "output": os.path.join(run_dir, grid_name),
+    return {"output": os.path.join(run_dir, grid_name),
         "static": os.path.join(model_dir, static_name),
         "basins": os.path.join(model_dir, "staticgeoms", "basins.geojson"),
         "rivers_src": os.path.join(model_dir, "staticgeoms", "rivers.geojson"),
-        "cache": os.path.join(model_dir, view_dir or constants.VIEW_DIR)
-    }
+        "cache": os.path.join(model_dir, view_dir or constants.VIEW_DIR)}
 
 def get_crs(*datasets, default="EPSG:25833"):
     for ds in datasets:
@@ -256,18 +251,15 @@ def build_velocity(cache_dir, ds, static, flip, cell, src_crs, x, ys, src,
         if v.size: samples.append(rng.choice(v, min(v.size, 20000), replace=False))
     out.flush(); del out
     allv = np.concatenate(samples) if samples else np.array([0.01])
-    return {
-        "file": "velocity.npy", "dtype": "<f2", "n": int(Nv),
+    return {"file": "velocity.npy", "dtype": "<f2", "n": int(Nv),
         "speed_max": max(float(np.percentile(allv, 99.5)), 1e-3),
         "speed_p50": float(np.percentile(allv, 50)), "direction": how,
         "meridian_convergence_deg": math.degrees(g),
-        "note": "u = east, v = north (m/s); NaN = dry cell"
-    }
+        "note": "u = east, v = north (m/s); NaN = dry cell"}
 
 def velocity_bytes(model_dir, meta, i, view_dir=constants.VIEW_DIR):
     vel = meta.get("velocity")
-    if not vel:
-        raise FileNotFoundError("No velocity field in the viewer cache")
+    if not vel: raise FileNotFoundError("No velocity field in the viewer cache")
     return NpyRows(os.path.join(model_paths(model_dir, view_dir)["cache"], vel["file"])).row_bytes_at(i)
 
 def build_cache(model_dir:str, res:str, budget_mb_per_var=400, chunk=48, 
@@ -353,10 +345,8 @@ def build_cache(model_dir:str, res:str, budget_mb_per_var=400, chunk=48,
             if d: x1, y1 = x0 + d[0] * cell, y0 + d[1] * cell
             else: x1, y1 = x0, y0
             (lo0, lo1), (la0, la1) = to_ll.transform([x0, x1], [y0, y1])
-            feats.append({
-                "type": "Feature", "properties": {"id": k},
-                "geometry": {"type": "LineString", "coordinates": [[lo0, la0], [lo1, la1]]}
-            })
+            feats.append({"type": "Feature", "properties": {"id": k},
+                "geometry": {"type": "LineString", "coordinates": [[lo0, la0], [lo1, la1]]}})
         with open(os.path.join(p["cache"], "rivers.geojson"), "w", encoding="utf-8") as f:
             json.dump({"type": "FeatureCollection", "features": feats}, f)
         Nr = len(feats)
@@ -364,8 +354,7 @@ def build_cache(model_dir:str, res:str, budget_mb_per_var=400, chunk=48,
         if not Nr:
             for v in variables:
                 if kinds[v] == "river": kinds[v] = "grid"
-        idx = {"grid": src, "river": r_flat}
-        sizes = {"grid": Nv, "river": Nr}
+        idx = {"grid": src, "river": r_flat}; sizes = {"grid": Nv, "river": Nr}
         probe = {v: np.nanmax(np.abs(read(v, slice(0, min(T, chunk))))) for v in variables}
         dtypes = {v: ("<f2" if kinds[v] == "grid" and np.nan_to_num(probe[v]) < 3e4 else "<f4") for v in variables}
         out = {v: np.lib.format.open_memmap(os.path.join(p["cache"], f"{kinds[v]}_{v}.npy"), 
@@ -373,8 +362,7 @@ def build_cache(model_dir:str, res:str, budget_mb_per_var=400, chunk=48,
         stats = {v: {"max": np.full(sizes[kinds[v]], -np.inf, np.float32),
             "tmax": np.zeros(sizes[kinds[v]], np.int32),
             "sum": np.zeros(sizes[kinds[v]], np.float64),
-            "n": np.zeros(sizes[kinds[v]], np.int32)} for v in variables
-        }
+            "n": np.zeros(sizes[kinds[v]], np.int32)} for v in variables}
         samples = {v: [] for v in variables}
         rng = np.random.default_rng(0)
         for k in range(0, T, chunk):
@@ -394,13 +382,11 @@ def build_cache(model_dir:str, res:str, budget_mb_per_var=400, chunk=48,
             total = np.where(s["n"] > 0, s["sum"], np.nan)
             np.savez(os.path.join(p["cache"], f"stats_{v}.npz"), max=mx.astype(np.float32),
                 mean=mean.astype(np.float32), sum=total.astype(np.float32),
-                tmax=np.where(s["n"] > 0, s["tmax"], -1).astype(np.int32)
-            )
+                tmax=np.where(s["n"] > 0, s["tmax"], -1).astype(np.int32))
             smp = np.concatenate(samples[v]) if samples[v] else np.array([0.0])
             pos = smp[smp > 0]; src, _, layer = layer_of[v]
             unit, desc, flux, ramp, group = constants.VAR_INFO.get(
-                src, (ds[src].attrs.get("units", ""), ds[src].attrs.get("long_name", src), False, "depth", "Other")
-            )
+                src, (ds[src].attrs.get("units", ""), ds[src].attrs.get("long_name", src), False, "depth", "Other"))
             if layer: desc = f"{desc} – layer {layer}"
             p99 = float(np.percentile(smp, 99)) if smp.size else 1.0
             skew = (p99 / max(float(np.percentile(pos, 50)), 1e-12)) if pos.size else 1.0
@@ -408,18 +394,15 @@ def build_cache(model_dir:str, res:str, budget_mb_per_var=400, chunk=48,
                 "group": group, "source": src, "layer": layer,
                 "ramp": ramp, "dtype": dtypes[v], "n": sizes[kinds[v]],
                 "vmin": float(np.nanmin(smp)), "p99": p99 if p99 > 0 else float(np.nanmax(smp) or 1),
-                "log": bool(skew > 50), "max": float(np.nanmax(mx)) if np.isfinite(mx).any() else 0.0
-            }
+                "log": bool(skew > 50), "max": float(np.nanmax(mx)) if np.isfinite(mx).any() else 0.0}
         step_h = float((times[1] - times[0]).total_seconds() / 3600) if T > 1 else 1.0
-        meta = {
-            "format": constants.FORMAT, "version": f"{int(time.time())}-{res}",
+        meta = {"format": constants.FORMAT, "version": f"{int(time.time())}-{res}",
             "output_mtime": os.path.getmtime(p["output"]), "crs": src_crs.to_string(),
             "grid": {"nx": nx, "ny": ny, "lon0": float(lon[0]), "lat0": float(lat[0]), "dlon": dlon, "dlat": dlat,
                 "bounds": [[south, west], [south + ny * dlat, west + nx * dlon]], "res_m": res,
                 "res_auto": res_auto, "n_valid": int(Nv), "source_cell_m": cell, "n_water": n_water
             }, "times": [t.isoformat() for t in times], "step_hours": step_h,
-            "variables": meta_vars, "river_cells": int(Nr), "water": water_signature(wpath),
-        }
+            "variables": meta_vars, "river_cells": int(Nr), "water": water_signature(wpath)}
         # Particle
         try:
             meta["velocity"] = build_velocity(p["cache"], ds, static, flip, cell, src_crs, x, ys, src_idx, domain, T, chunk)
@@ -461,9 +444,7 @@ def point_series(model_dir, meta, lat, lon, variables=None, river_radius_cells=3
     flat = iy * g["nx"] + ix
     if not mask[flat]: return None
     j_grid = int((mask[:flat] > 0).sum())
-    out = {
-        "lat": g["lat0"] + iy * g["dlat"], "lon": g["lon0"] + ix * g["dlon"], "series": {}, "river": None
-    }
+    out = {"lat": g["lat0"] + iy * g["dlat"], "lon": g["lon0"] + ix * g["dlon"], "series": {}, "river": None}
     river_j = None
     if meta.get("river_cells"):
         with open(os.path.join(cache, "rivers.geojson"), encoding="utf-8") as f:

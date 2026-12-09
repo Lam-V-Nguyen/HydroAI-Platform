@@ -1,4 +1,4 @@
-import { getProjectList, jsonLoader, appendToLog } from "./commonFunctions.js";
+import { getProjectList, jsonLoader, appendToLog, escapeHtml } from "./commonFunctions.js";
 
 const $ = (id) => document.getElementById(id);
 const obj = { 
@@ -18,7 +18,7 @@ waqComponents();
 async function waqComponents() {
     const respond = await getProjectList('', 'input');
     if (!respond) { obj.scenarioSelector.innerHTML = `<option value="">--- No projects found ---</option>`; return; }
-    const options = respond.map(name => `<option value="${name}">${name}</option>`).join('');
+    const options = respond.map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('');
     const defaultOption = `<option value="" selected>--- No selected ---</option>`;
     obj.scenarioSelector.innerHTML = defaultOption + options;
     obj.showCheckbox.checked = false;
@@ -39,7 +39,7 @@ async function waqComponents() {
         lastOffsetWAQ = 0; activeWAQProject = `${projectName}_${obj.waqSelector.value}`; obj.infoArea.value = '';
         const data = await jsonLoader('select_project', {filename: projectName, key: 'getWAQs', folder_check: 'input'});
         if (!data || data.status === "error") { alert(data?.message || 'Could not load the WAQ scenarios.'); obj.scenarioSelector.value = ''; return; }
-        obj.waqSelector.innerHTML = (data.content || []).map(name => `<option value="${name}">${name}</option>`).join('');
+        obj.waqSelector.innerHTML = (data.content || []).map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('');
         await loadWAQStatus(projectName, obj.waqSelector.value);
     });
     // Another WAQ scenario: show its own status (and resume following it if it is running)

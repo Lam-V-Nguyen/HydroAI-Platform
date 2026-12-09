@@ -1,5 +1,5 @@
 import { jsonLoader, splitLines, colorbarTicks, formatDateTime, 
-    interpolateJet, signalSender, numberFormatter
+    interpolateJet, signalSender, numberFormatter, escapeHtml
 } from "./commonFunctions.js";
 import { setStateVisualization, getColors, valueFormatter, getLastTimeZone } from "./constant.js";
 
@@ -88,7 +88,7 @@ export function createCheckboxList(plotContainer, checkboxObj, titleChart, colum
     const colCheckBoxes = [];
     columns.forEach(col => {
         const label = document.createElement('label');
-        label.innerHTML = `<input type="checkbox" value="${col}"> ${col}`;
+        label.innerHTML = `<input type="checkbox" value="${escapeHtml(col)}"> ${escapeHtml(col)}`;
         const cb = label.querySelector('input'); cb.checked = true;
         checkboxObj.appendChild(label); colCheckBoxes.push(cb);
     });

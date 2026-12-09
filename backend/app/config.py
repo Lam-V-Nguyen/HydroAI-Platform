@@ -1,11 +1,10 @@
 """
-Platform configuration – read from environment variables / the .env file (see deploy/.env.example).
-
+Platform configuration
 ENV=development : local machine (http://localhost:8000, cookies do not require HTTPS)
 ENV=production  : real server behind an HTTPS reverse proxy (Caddy / Nginx) – SECRET_KEY, PUBLIC_URL and Redis are required
 All default paths derive from PROJECT_DES (repository root); each one can be overridden.
 """
-import os, socket, secrets, logging
+import os, socket, secrets, logging, anyio, dask
 from contextlib import asynccontextmanager
 from urllib.parse import urlparse
 from dotenv import load_dotenv
@@ -16,7 +15,7 @@ def _env(name: str, default=None, required: bool = False):
     v = os.getenv(name)
     v = v.strip() if isinstance(v, str) else v
     if not v:
-        if required: raise RuntimeError(f"Environment variable {name} is not set (see deploy/.env.example).")
+        if required: raise RuntimeError(f"Environment variable '{name}' is not set.")
         return default
     return v
 
@@ -58,6 +57,9 @@ WAQ_THREADS = int(_env("WAQ_THREADS", "1"))
 WFLOW_THREADS = int(_env("WFLOW_THREADS", "2"))          # Julia threads of one Wflow run (JULIA_NUM_THREADS)
 # Max simulation jobs (HYD run, WAQ run, calibration batch, Wflow run) one user may have running or waiting
 MAX_JOBS_PER_USER = int(_env("MAX_JOBS_PER_USER", "3"))
+# Worker threads for `def` routes / run_in_threadpool (anyio default: 40) and dask threads inside the web process
+THREADPOOL_SIZE = int(_env("THREADPOOL_SIZE", "64"))
+DASK_WORKERS = int(_env("DASK_WORKERS", "4"))
 
 # ============== Web / security ================
 PUBLIC_URL = (_env("PUBLIC_URL", "http://localhost:8000", required=IS_PROD) or "").rstrip("/")
@@ -77,13 +79,32 @@ INVITE_HOURS = int(_env("INVITE_HOURS", "72"))
 RESET_HOURS = int(_env("RESET_HOURS", "2"))
 LOGIN_MAX_FAILS = int(_env("LOGIN_MAX_FAILS", "5"))        # N failures within 15 min -> locked for 15 min
 MAX_UPLOAD_MB = int(_env("MAX_UPLOAD_MB", "200"))
+# Zip archives: limits AFTER decompression (protects the disk against "zip bombs")
+MAX_UNZIP_MB = int(_env("MAX_UNZIP_MB", "4096"))
+MAX_UNZIP_FILES = int(_env("MAX_UNZIP_FILES", "20000"))
+MAX_UNZIP_RATIO = int(_env("MAX_UNZIP_RATIO", "200"))      # uncompressed / compressed size of one member
+# Content-Security-Policy. CSP_ENFORCE = the policy browsers apply; CSP_REPORT_ONLY = a stricter policy that is only
+# reported in the browser console (test it, then move it to CSP_ENFORCE). Empty string = header not sent.
+_CDN = "https://cdn.jsdelivr.net https://unpkg.com https://cdn.plot.ly https://cdnjs.cloudflare.com"
+CSP_ENFORCE = _env("CSP_ENFORCE", "object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'")
+CSP_REPORT_ONLY = _env("CSP_REPORT_ONLY", "default-src 'self'; "
+    f"script-src 'self' {_CDN}; style-src 'self' 'unsafe-inline' {_CDN} https://fonts.googleapis.com; "
+    "font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; "
+    "connect-src 'self' https:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; "
+    "frame-ancestors 'self'; form-action 'self'")
+FORGOT_PER_HOUR = int(_env("FORGOT_PER_HOUR", "5"))
+REGISTER_PER_HOUR = int(_env("REGISTER_PER_HOUR", "3"))
 _origins = [o.strip().rstrip("/") for o in (_env("ALLOWED_ORIGINS", "") or "").split(",") if o.strip()]
 ALLOWED_ORIGINS = _origins or ([PUBLIC_URL] if IS_PROD else [PUBLIC_URL, "http://localhost:8000", "http://127.0.0.1:8000"])
 _hosts = [h.strip() for h in (_env("ALLOWED_HOSTS", "") or "").split(",") if h.strip()]
 ALLOWED_HOSTS = _hosts or ([urlparse(PUBLIC_URL).hostname, "localhost", "127.0.0.1"] if IS_PROD else ["*"])
 # Send error details to the browser? (production: generic message + error id only; details go to the log)
 SHOW_ERROR_DETAILS = _bool("SHOW_ERROR_DETAILS", not IS_PROD)
-SELF_REGISTRATION = _bool("SELF_REGISTRATION", True)
+SELF_REGISTRATION = _bool("SELF_REGISTRATION", not IS_PROD)
+# Role of NEW accounts (self-registration, and invitations that do not choose a role): 'viewer' = read only.
+# Administrators raise the role on the /admin page when a user needs to create, change or run models.
+DEFAULT_ROLE = (_env("DEFAULT_ROLE", "viewer") or "viewer").lower()
+if DEFAULT_ROLE not in ("viewer", "user"): raise RuntimeError("DEFAULT_ROLE must be 'viewer' or 'user'")
 # Sample projects visible to EVERY signed-in user, read only (administrators may edit them).
 # Folders directly under PROJECT_ROOT (e.g. PROJECT_ROOT/demo), referenced as "public:<name>".
 PUBLIC_PROJECTS = [p.strip() for p in (_env("PUBLIC_PROJECTS", "demo") or "").split(",") if p.strip()]       # "Request access" button (account waits for admin approval)
@@ -105,10 +126,14 @@ SMTP_FROM = _env("SMTP_FROM", SMTP_USER or "no-reply@localhost")
 SMTP_TLS = _bool("SMTP_TLS", True)                          # STARTTLS (port 587)
 SMTP_SSL = _bool("SMTP_SSL", False)                         # implicit SSL (port 465)
 ADMIN_EMAILS = [e.strip() for e in (_env("ADMIN_EMAILS", "") or "").split(",") if e.strip()]
+# Who viewers contact to get more rights (shown in the app and in e-mails). Empty = the first ADMIN_EMAILS address.
+SUPPORT_CONTACT = _env("SUPPORT_CONTACT") or (ADMIN_EMAILS[0] if ADMIN_EMAILS else "")
+ROLE_UPGRADE_HINT = ("Your account is a viewer (read only): you can look at results but not create, change or run models. "
+    "Contact the developer" + (f" ({SUPPORT_CONTACT})" if SUPPORT_CONTACT else "") + " to change your role.")
 
 # ============== Redis ================
 REDIS_URL = _env("REDIS_URL", "redis://localhost:6379/0")
-REQUIRE_REDIS = _bool("REQUIRE_REDIS", IS_PROD)
+REQUIRE_REDIS = _bool("REQUIRE_REDIS", True)          # many routes use Redis locks / hashes directly
 
 # ============== Logging (rotating file + console) ================
 def setup_logging():
@@ -138,6 +163,8 @@ async def lifespan(app):
     from redis.asyncio import Redis
     from services import auth_store, dataset_manager
     auth_store.init_db()
+    anyio.to_thread.current_default_thread_limiter().total_tokens = THREADPOOL_SIZE
+    dask.config.set(scheduler="threads", num_workers=DASK_WORKERS)
     app.state.dataset_manager = dataset_manager.DatasetManager()
     app.state.env, app.state.project_cache = env_mode, {}
     app.state.redis = None
@@ -146,7 +173,7 @@ async def lifespan(app):
         except Exception as e: log.error("Failed to initialise Redis: %s", e)
     if app.state.redis is None:
         if REQUIRE_REDIS: raise RuntimeError(f"Redis is required (REQUIRE_REDIS) but not reachable at {REDIS_URL}")
-        log.warning("Redis server is not running – using in-memory caches only.")
+        log.warning("Redis server is not running - using in-memory caches only.")
     log.info("Fjord Platform started (ENV=%s, PUBLIC_URL=%s)", env_mode, PUBLIC_URL)
     yield
     try:

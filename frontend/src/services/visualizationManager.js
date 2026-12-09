@@ -3,6 +3,7 @@ import { getUser, signalSender, jsonLoader, moveWindow, closeWindow,
     getVisualizationFiles } from "./commonFunctions.js";
 import { locationFinder, initializeMenu, projectChecker } from "./visualization.js";
 import { initMap } from "./visualizationMap.js";
+import { hideDynamicMaps } from "./map2DManager.js";
 
 const $ = (id) => document.getElementById(id);
 const obj = {
@@ -55,6 +56,9 @@ function updateManager() {
         // Change WAQ model
         if (e.target.classList.contains('waq-model-selector')) {
             waqModel = e.target.value; waqName = e.target.closest('label').dataset.name;
+            // The substance window and the WAQ map belong to the previous scenario: close / hide them
+            obj.substanceContainer.style.display = 'none';
+            hideDynamicMaps(mapObj, { waqOnly: true });
             const message = `Opening WAQ Model '${waqName}'.\nPlease wait...`;
             // Update parameters when user change WAQ model
             currentParams[2] = `${waqName}_his.zarr`; currentParams[3] = `${waqName}_map.zarr`;

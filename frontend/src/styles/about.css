@@ -14,7 +14,7 @@ body {
 }
 
 a { color: #c3f7d2; text-decoration: none; }
-a:hover { text-decoration: underline; }
+a:hover { text-decoration: none; }
 
 .container {
     max-width: 1100px; margin: 0 auto; padding: 32px 20px 60px;
@@ -44,15 +44,12 @@ header {
 }
 
 .title {
-    margin: 12px 0 8px;
-    font-size: clamp(26px, 4vw, 38px);
-    line-height: 1.15;
-    font-weight: 800;
+    margin: 12px 0 8px; font-size: clamp(26px, 4vw, 38px);
+    line-height: 1.15; font-weight: 800;
 }
 
 .subtitle {
-    margin: 0;
-    color: var(--muted);
+    margin: 0; color: var(--muted);
     font-size: clamp(14px, 2.2vw, 16px);
 }
 

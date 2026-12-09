@@ -248,7 +248,9 @@ export async function pointPloter(key, points, map, content) {
             }
         }
     }).addTo(map);
-    const bounds = tempLayer.getBounds();
+    // Optional content.fitBounds(): bounds to zoom to instead of all stations (e.g. the grid already on the map)
+    const custom = content?.fitBounds?.();
+    const bounds = custom && custom.isValid() ? custom : tempLayer.getBounds();
     if (bounds.isValid()) {
         setTimeout(() => { map.invalidateSize(); map.fitBounds(bounds); }, 0);
     }

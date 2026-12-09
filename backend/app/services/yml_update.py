@@ -158,10 +158,8 @@ def _update_units(entry, units, dt, missing:list):
 def YML_updater(input_path:str, wflow_dir:str, out_path:str):
     input_path, out_path = os.path.normpath(input_path), os.path.normpath(out_path)
     wflow_dir, missing = os.path.normpath(wflow_dir), []
-    INSPECTORS = {
-        "rasterio": _inspect_rasterio, "raster_xarray": _inspect_netcdf,
-        "pyogrio": _inspect_vector, "vector": _inspect_vector
-    }
+    INSPECTORS = {"rasterio": _inspect_rasterio, "raster_xarray": _inspect_netcdf,
+        "pyogrio": _inspect_vector, "vector": _inspect_vector}
     yml = YAML(); yml.preserve_quotes = True; yml.width = 4096
     with open(input_path, encoding="utf-8") as f:
         catalog = yml.load(f)
@@ -176,8 +174,7 @@ def YML_updater(input_path:str, wflow_dir:str, out_path:str):
         if isinstance(driver, dict): drv_name = driver.get("name")
         else: drv_name = None
         if drv_name is None:
-            missing.append(f"- [{name}] Invalid or missing driver.")
-            continue
+            missing.append(f"- [{name}] Invalid or missing driver."); continue
         uri = entry.get("uri")
         if uri is None:
             missing.append(f"- [{name}] doesn't have 'uri'"); continue
@@ -188,8 +185,7 @@ def YML_updater(input_path:str, wflow_dir:str, out_path:str):
             if driver is None: raise ValueError("driver is not initialized")
             opts = driver.get("options") or CommentedMap()
             opts.setdefault("index_col", 0)
-            _put(driver, "options", opts)
-            continue
+            _put(driver, "options", opts); continue
         inspector = INSPECTORS.get(drv_name)
         if inspector is None:
             missing.append(f"- [{name}] driver '{drv_name}' is not supported yet. Keep the old one."); continue
@@ -197,8 +193,7 @@ def YML_updater(input_path:str, wflow_dir:str, out_path:str):
         if crs is None: missing.append(f"- [{name}] No CRS found in the data. Please define it manually.")
         _set_metadata(entry, crs=crs if crs is not None else entry.get("metadata", {}).get("crs"))
         if entry.get("data_type") == "RasterDataset":
-            _set_metadata(entry, nodata=nodata)
-            _update_units(entry, units, dt, missing)
+            _set_metadata(entry, nodata=nodata); _update_units(entry, units, dt, missing)
     if len(missing) != 0: return '\n'.join(missing)
     with open(out_path, "w", encoding="utf-8") as f:
         yml.dump(catalog, f)

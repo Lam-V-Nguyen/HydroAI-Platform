@@ -20,7 +20,7 @@ cores several times. At most config.MAX_JOBS_PER_USER jobs per user may be runni
 State: one JSON file guarded by an OS file lock -> shared by all uvicorn workers, no Redis needed.
 Leases and jobs of a dead backend process or a dead solver are removed automatically.
 """
-import os, json, time, uuid, threading, asyncio, psutil, msvcrt, subprocess
+import os, json, time, uuid, threading, asyncio, psutil, subprocess
 from contextlib import contextmanager
 from config import DATA_DIR, SOLVER_CORE_BUDGET, SOLVER_RESERVED_CORES
 
@@ -55,6 +55,7 @@ def _locked():
     os.makedirs(_DIR, exist_ok=True)
     with _local_guard, open(_LOCK, "a+b") as f:
         if os.name == "nt":
+            import msvcrt
             while True:
                 try: f.seek(0); msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1); break
                 except OSError: time.sleep(0.05)
@@ -68,8 +69,7 @@ def _locked():
 
 def _alive(pid) -> bool:
     if not pid: return True
-    try:
-        return psutil.pid_exists(int(pid))
+    try: return psutil.pid_exists(int(pid))
     except ImportError: return True
 
 def _load() -> list:
@@ -135,8 +135,7 @@ class Lease:
 def _ticket(user: str, threads: int, kind: str, label: str) -> dict:
     threads = max(1, min(int(threads), budget()))            # a run can never need more than the budget
     return {"id": uuid.uuid4().hex, "user": str(user), "kind": kind, "label": label, 
-        "threads": threads, "pid": os.getpid(), "state": "waiting", "since": time.time(), "seen": time.time()
-    }
+        "threads": threads, "pid": os.getpid(), "state": "waiting", "since": time.time(), "seen": time.time()}
 
 def _attempt(me: dict):
     """One try (short, under the file lock): (granted, reason). Refreshes the waiting ticket."""
@@ -199,8 +198,7 @@ class Job:
     """Registers one job of a user while it runs: `with cpu_slots.job(user, "hyd", label): ...`"""
     def __init__(self, user: str, kind: str, label: str = ""):
         self.entry = {"id": uuid.uuid4().hex, "user": str(user), "kind": kind, 
-            "label": label, "pid": os.getpid(), "since": time.time()
-        }
+            "label": label, "pid": os.getpid(), "since": time.time()}
     def __enter__(self):
         with _locked():
             entries = _load(); _jobs.append(self.entry); _save(entries)
@@ -216,8 +214,7 @@ def snapshot() -> dict:
     with _locked(): entries = _load()
     running = [e for e in entries if e["state"] == "running"]
     return {"budget": budget(), "physical_cores": physical_cores(), "in_use": sum(e["threads"] for e in running), 
-        "jobs": list(_jobs), "running": running, "waiting": [e for e in entries if e["state"] == "waiting"]
-    }
+        "jobs": list(_jobs), "running": running, "waiting": [e for e in entries if e["state"] == "waiting"]}
 
 def solver_priority(pid: int) -> None:
     """Low CPU and disk priority for a solver so the web server stays responsive."""

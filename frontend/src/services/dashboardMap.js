@@ -53,7 +53,7 @@ export const LAYER_DEFS = [
     { key: 'lake', label: 'Lake boundary', kind: 'polygon', color: '#38bdf8', on: true, context: true, file: 'lake*.geojson' },
     { key: 'catchment', label: 'Catchment', kind: 'polygon-dashed', color: '#a3e635', on: false, context: true, file: 'catchment*.geojson' },
     { key: 'rivers', label: 'River network', kind: 'line', color: '#60a5fa', on: false, context: true, file: 'river*.geojson' },
-    { key: 'bathymetry', label: 'Bathymetry points', kind: 'gradient', palette: 'bathymetry', on: false, context: true, file: 'depth*.csv' },
+    { key: 'bathymetry', label: 'Bathymetry points', kind: 'gradient', palette: 'bathymetry', on: false, context: true, file: 'bathymetry*.csv / depth*.csv' },
     // Extra layers: can only be enabled when the project has data (see setAvailability / registerExtra)
     { key: 'movement', label: 'Flow movement (HYD)', kind: 'gradient', palette: 'speed_light', on: false, extra: true },
     { key: 'pollution', label: 'Pollutant spread (WAQ)', kind: 'gradient', palette: 'quality', on: false, extra: true },
@@ -303,7 +303,7 @@ export class DashboardMap {
                 style: (f) => ({ color: '#60a5fa', weight: Math.min(4, 1 + (f.properties?.Width || 0.5)), opacity: 0.8 }), interactive: false }),
             bathymetry: (pts) => L.layerGroup(pts.map(([la, lo, d]) => L.circleMarker([la, lo], {
                 renderer: bathyRenderer, radius: 2.4, stroke: false, fillOpacity: 0.85, fillColor: paletteColor(d / maxD, 'bathymetry'),
-            }).bindTooltip(`${d.toFixed(0)} m`, { className: 'dash-tooltip' }))),
+            }).bindTooltip(`Depth: ${d.toFixed(1)} m`, { className: 'dash-tooltip' }))),
         };
         Object.entries(makers).forEach(([key, make]) => {
             if (!this.contextAvail[key]) { this.contextItems[key] = []; this.itemLayers[key] = {}; return; }

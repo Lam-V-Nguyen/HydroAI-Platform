@@ -24,7 +24,7 @@ from scipy.spatial import KDTree
 import numpy as np, pandas as pd, xarray as xr
 import rasterio, geopandas as gpd
 from netCDF4 import Dataset, date2num
-from services import era5_function, flow_functions, constants
+from services import era5_function, flow_functions, constants, functions
 from dask import delayed, compute
 
 try: HAS_DASK = True
@@ -293,7 +293,7 @@ def _read_single_var(path, short):
 def _unpack(part_path):
     if not zipfile.is_zipfile(part_path): return part_path
     xdir = part_path + "_x"; shutil.rmtree(xdir, ignore_errors=True); os.makedirs(xdir)
-    with zipfile.ZipFile(part_path) as zf: zf.extractall(xdir)
+    functions.safe_extract(part_path, xdir)
     ncs = sorted(glob.glob(os.path.join(xdir, "**", "*.nc"), recursive=True))
     if len(ncs) != 1: raise era5_function.ERA5Error(f"Expected 1 NetCDF in archive, found {len(ncs)}")
     return ncs[0]
@@ -470,18 +470,15 @@ def to_era5_fields(base, times, lat2d, lon2d, z_m, source_label):
     def strd():
         if "lw_j" in base: return base["lw_j"]
         return _longwave_estimate(t_k, rh(), base["cloud"]) * 3600
-    makers = {
-        "tp": lambda: np.clip(base["precip_mm"], 0, None) / 1000.0, "t2m": lambda: t_k, "d2m": td,
+    makers = {"tp": lambda: np.clip(base["precip_mm"], 0, None) / 1000.0, "t2m": lambda: t_k, "d2m": td,
         "ssrd": lambda: np.clip(base["sw_j"], 0, None), "strd": strd,
         "tisr": lambda: toa_hourly(times, lat2d, lon2d), "msl": msl, "sp": sp,
-        "u10": lambda: uv()[0], "v10": lambda: uv()[1], "tcc": lambda: base["cloud"],
-    }
+        "u10": lambda: uv()[0], "v10": lambda: uv()[1], "tcc": lambda: base["cloud"]}
     for short in _required_shorts():
         if short not in makers:
             raise era5_function.ERA5Error(f"{source_label} cannot provide the ERA5 variable '{short}'.")
         try: out[short] = np.asarray(makers[short](), dtype=np.float32)
-        except KeyError as e:
-            raise era5_function.ERA5Error(f"{source_label} has no data to derive '{short}' (missing {e}).")
+        except KeyError as e: raise era5_function.ERA5Error(f"{source_label} has no data to derive '{short}' (missing {e}).")
     return out
 
 def _write_source_nc(path, times, lat, lon, fields):
@@ -502,8 +499,7 @@ def _point_source(ctx, times, base, label, z_m=None):
     path = os.path.join(ctx["download_dir"], "src_point.nc")
     lat_desc = _write_source_nc(path, times, lat, lon, fields)
     z_src = np.full((2, 2), z_m * constants.G, np.float32) if z_m is not None else None
-    return {"files": [path], "n_total": len(times), "lat": lat_desc, "lon": lon, "z_src": z_src,
-        "cache_dir": None, "label": label}
+    return {"files": [path], "n_total": len(times), "lat": lat_desc, "lon": lon, "z_src": z_src, "cache_dir": None, "label": label}
 
 def prepare_era5_timeseries(ctx):
     logger = ctx["logger"]
@@ -529,8 +525,7 @@ def prepare_era5_timeseries(ctx):
         for _, short in constants.VARIABLES.items():
             if short == "tisr": continue
             name = short if short in ds.data_vars else next(
-                (a for a in constants.ALIASES.get(short, ()) if a in ds.data_vars), None
-            )
+                (a for a in constants.ALIASES.get(short, ()) if a in ds.data_vars), None)
             if name is None: raise era5_function.ERA5Error(f"ERA5 time series has no '{short}' ({list(ds.data_vars)})")
             series[short] = pd.Series(ds[name].values.astype(float), index=pd.DatetimeIndex(ds["time"].values))
     finally: ds.close()
@@ -538,8 +533,7 @@ def prepare_era5_timeseries(ctx):
     # Already in ERA5 convention -> pass through (to_era5_fields only adds tisr)
     base = {"precip_mm": df["tp"] * 1000 if "tp" in df else None, "t_k": df.get("t2m"), "td_k": df.get("d2m"),
         "sw_j": df.get("ssrd"), "lw_j": df.get("strd"), "u": df.get("u10"), "v": df.get("v10"),
-        "msl_pa": df.get("msl"), "sp_pa": df.get("sp"), "cloud": df.get("tcc")
-    }
+        "msl_pa": df.get("msl"), "sp_pa": df.get("sp"), "cloud": df.get("tcc")}
     base = {k: v.values for k, v in base.items() if v is not None}
     return _point_source(ctx, hours, base, "ERA5 hourly time series (CDS, point series)")
 
@@ -548,20 +542,27 @@ def _met_url(t, timeout=30):
     key = f"{pd.Timestamp(t):%Y%m%d%H}"
     with _MET_URL_LOCK:
         if key in _MET_URL_CACHE: return _MET_URL_CACHE[key]
-    net_error = None
+    net_error, all_404 = None, True
+    headers = {"User-Agent": "HydroAI-Platform/1.0 (NTNU; your-email@ntnu.no)"}
     for pattern in constants.MET_URLS:
         url = pattern.format(t=pd.Timestamp(t))
         try:
-            with requests.get(url + ".dds", timeout=timeout, stream=True) as r:
-                head = next(r.iter_content(64), b"") if r.status_code == 200 else b""
-                if r.status_code >= 500: net_error = f"HTTP {r.status_code}"
+            with requests.get(url + ".dds", timeout=timeout, stream=True, headers=headers) as r:
+                if r.status_code == 404: continue
+                all_404 = False
+                if r.status_code != 200:
+                    net_error = f"HTTP {r.status_code} ({url})"; continue
+                head = next(r.iter_content(64), b"")
         except requests.RequestException as e:
-            net_error = e; continue
+            all_404 = False; net_error = e; continue
         if head.lstrip().startswith(b"Dataset"):
             with _MET_URL_LOCK: _MET_URL_CACHE[key] = url
             return url
-    if net_error is not None: raise ConnectionError(f"thredds.met.no not reachable ({net_error})")
-    with _MET_URL_LOCK: _MET_URL_CACHE[key] = None
+        all_404 = False
+        net_error = f"unexpected response (not OPeNDAP): {head[:40]!r}"
+    if net_error is not None or not all_404:
+        raise ConnectionError(f"thredds.met.no not reachable ({net_error})")
+    with _MET_URL_LOCK: _MET_URL_CACHE[key] = None   # chỉ cache khi cả 3 URL đều 404 thật
     return None
 
 def _open_met(t):
@@ -714,8 +715,7 @@ def prepare_open_meteo(ctx):
     era5_function.check_cancel(ctx["processes"], ctx["process_key"])
     r = requests.get(os.getenv('METEO_URL').strip(), timeout=180, params={
         "latitude": lat, "longitude": lon, "start_date": f"{hours[0]:%Y-%m-%d}", "end_date": f"{hours[-1]:%Y-%m-%d}",
-        "hourly": constants.OM_HOURLY, "wind_speed_unit": "ms", "timezone": "GMT"}
-    )
+        "hourly": constants.OM_HOURLY, "wind_speed_unit": "ms", "timezone": "GMT"})
     if r.status_code == 429: raise era5_function.ERA5Error("Open-Meteo: request limit reached (HTTP 429). Try again later.")
     if r.status_code != 200: raise era5_function.ERA5Error(f"Open-Meteo: HTTP {r.status_code} – {r.text[:200]}")
     js = r.json(); h = js["hourly"]
@@ -755,8 +755,7 @@ def download_forcing(source, flow_dir, api_key, start_time, end_time, processes,
         src_info = PROVIDERS[source](ctx); cache_dir = src_info.get("cache_dir")
         n_total, times = _build_forcing_file(src_info, dem_info, forcing_path, tmp_path, download_dir, 
             processes, process_key, logger, method=method, k_idw=k_idw, block_mb=block_mb, 
-            n_workers=n_workers, temp_lapse_correction=temp_lapse_correction
-        )
+            n_workers=n_workers, temp_lapse_correction=temp_lapse_correction)
         try:
             meta = _write_forcing_meta(meta_path, times, time_zone)
             logger.info(f"Time information: {meta}" + ("" if time_zone else " (no time zone given -> UTC)"))
@@ -776,9 +775,7 @@ def download_forcing(source, flow_dir, api_key, start_time, end_time, processes,
         clean_stale_downloads(download_dir, logger)
         if success and cache_dir: _remove_dir(cache_dir, logger=logger)
 
-PROVIDERS = {"era5": prepare_era5, "era5-timeseries": prepare_era5_timeseries,
-    "met-nordic": prepare_met_nordic, "open-meteo": prepare_open_meteo
-}
+PROVIDERS = {"era5": prepare_era5, "era5-timeseries": prepare_era5_timeseries, "met-nordic": prepare_met_nordic, "open-meteo": prepare_open_meteo}
 
 def ensure_rh(df, source_label, logger=None):
     rh = df["rh"].astype("float64") if "rh" in df else None
@@ -796,8 +793,7 @@ def open_meteo_point(lat, lon, hours, logger, processes=None, process_key=None, 
     if processes is not None: era5_function.check_cancel(processes, process_key)
     params = {"latitude": round(float(lat), 4), "longitude": round(float(lon), 4),
         "start_date": f"{hours[0]:%Y-%m-%d}", "end_date": f"{hours[-1]:%Y-%m-%d}",
-        "hourly": constants.OM_HOURLY, "wind_speed_unit": "ms", "timezone": "GMT"
-    }
+        "hourly": constants.OM_HOURLY, "wind_speed_unit": "ms", "timezone": "GMT"}
     if model: params["models"] = model
     r = requests.get(os.getenv('METEO_URL').strip(), timeout=timeout, params=params)
     if r.status_code == 429: 
@@ -818,8 +814,7 @@ def open_meteo_point(lat, lon, hours, logger, processes=None, process_key=None, 
         "sw_wm2": col("shortwave_radiation"),
         "ws": col("wind_speed_10m"), "wd": col("wind_direction_10m"),
         "msl_pa": col("pressure_msl") * 100.0, "sp_pa": col("surface_pressure") * 100.0,
-        "cloud": col("cloud_cover") / 100.0
-    }).reindex(hours)
+        "cloud": col("cloud_cover") / 100.0}).reindex(hours)
     out = ensure_rh(out, "Open-Meteo", logger)
     if n_missing and logger:
         logger.warning(f"Open-Meteo: {n_missing}/{len(hours)} hour(s) missing -> filled by time interpolation.")

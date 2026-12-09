@@ -23,7 +23,7 @@ from services import constants
 _ph = PasswordHasher()                    # Argon2id, recommended default parameters (t=3, m=64 MiB, p=4)
 _DUMMY_HASH = _ph.hash(secrets.token_urlsafe(16))
 _lock = threading.Lock()
-
+SHARE_ACCESS = ("view", "edit")         #  project sharing
 
 @dataclass
 class User:
@@ -40,8 +40,7 @@ class User:
     def public(self) -> dict:
         return {"username": self.username, "email": self.email, "full_name": self.full_name,
             "organisation": self.organisation, "role": self.role, "status": self.status,
-            "created_at": self.created_at, "last_login": self.last_login
-        }
+            "created_at": self.created_at, "last_login": self.last_login}
 
     @property
     def is_admin(self) -> bool: return self.role == "admin"
@@ -72,14 +71,12 @@ def _h(token: str) -> str: return hashlib.sha256(token.encode()).hexdigest()
 def _row_user(r) -> User | None:
     if r is None: return None
     return User(r["id"], r["username"], r["email"], r["full_name"] or "", 
-        r["organisation"] or "", r["role"], r["status"], r["created_at"], r["last_login"]
-    )
+        r["organisation"] or "", r["role"], r["status"], r["created_at"], r["last_login"])
 
 def audit(action: str, actor: str | None = None, target: str | None = None, detail: str = "", ip: str | None = None):
     with db() as con:
         con.execute("INSERT INTO audit(at, actor, action, target, detail, ip) VALUES (?,?,?,?,?,?)",
-            (_now(), actor, action, target, detail[:500], ip)
-        )
+            (_now(), actor, action, target, detail[:500], ip))
 
 #  validation
 def normalise_username(username: str) -> str:
@@ -132,8 +129,7 @@ def create_user(username: str, email: str | None = None, password: str | None = 
         if email and con.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
             raise AuthError("An account with this e-mail already exists")
         con.execute("""INSERT INTO users(username, email, full_name, organisation, password_hash, role, status, note, created_at)
-            VALUES (?,?,?,?,?,?,?,?,?)""", (u, email, full_name.strip()[:120], organisation.strip()[:120], pw, role, status, note[:500], _now())
-        )
+            VALUES (?,?,?,?,?,?,?,?,?)""", (u, email, full_name.strip()[:120], organisation.strip()[:120], pw, role, status, note[:500], _now()))
     return get_user(u)
 
 def update_user(username: str, *, role: str | None = None, status: str | None = None, 
@@ -173,16 +169,14 @@ def set_password(username: str, password: str, activate: bool = False):
     check_password(password, user.username)
     with db() as con:
         con.execute("UPDATE users SET password_hash = ?" + (", status = 'active'" if activate else "") + " WHERE id = ?",
-            (_ph.hash(password), user.id)
-        )
+            (_ph.hash(password), user.id))
     revoke_sessions(user.id)    # password change -> sign out on every device
 
 def verify_password(username: str, password: str) -> User | None:
     """Correct name + password -> User. Always hashes once so response time does not reveal which usernames exist."""
     with db() as con:
         r = con.execute("SELECT * FROM users WHERE username = ? OR email = ?",
-            ((username or "").strip().lower(), (username or "").strip().lower())
-        ).fetchone()
+            ((username or "").strip().lower(), (username or "").strip().lower())).fetchone()
     stored = r["password_hash"] if r is not None and r["password_hash"] else _DUMMY_HASH
     try: ok = _ph.verify(stored, password or "")
     except (VerifyMismatchError, InvalidHashError, VerificationError): ok = False
@@ -192,28 +186,42 @@ def verify_password(username: str, password: str) -> User | None:
     return _row_user(r)
 
 def too_many_fails(username: str, ip: str) -> bool:
-    since = _now() - constants.WINDOW
+    """Locked when: this IP failed LOGIN_MAX_FAILS times for this account, or this IP failed 4x that for any accounts,
+    or the account failed 4x that from all IPs together (distributed guessing). One attacker IP therefore can no
+    longer lock a known account (e.g. the administrator) for everyone with only LOGIN_MAX_FAILS wrong passwords."""
+    since, u = _now() - constants.WINDOW, username.lower()
     with db() as con:
-        nu = con.execute("SELECT COUNT(*) FROM login_fails WHERE key = ? AND at > ?", (f"u:{username.lower()}", since)).fetchone()[0]
-        ni = con.execute("SELECT COUNT(*) FROM login_fails WHERE key = ? AND at > ?", (f"ip:{ip}", since)).fetchone()[0]
-    return nu >= LOGIN_MAX_FAILS or ni >= LOGIN_MAX_FAILS * 4
+        n = lambda key: con.execute("SELECT COUNT(*) FROM login_fails WHERE key = ? AND at > ?", (key, since)).fetchone()[0]
+        nui, nu, ni = n(f"ui:{u}|{ip}"), n(f"u:{u}"), n(f"ip:{ip}")
+    return nui >= LOGIN_MAX_FAILS or ni >= LOGIN_MAX_FAILS * 4 or nu >= LOGIN_MAX_FAILS * 4
 
 def record_fail(username: str, ip: str):
+    u = (username or '').lower()
     with db() as con:
-        con.executemany("INSERT INTO login_fails(key, at) VALUES (?, ?)", [(f"u:{(username or '').lower()}", _now()), (f"ip:{ip}", _now())])
+        con.executemany("INSERT INTO login_fails(key, at) VALUES (?, ?)", [(f"u:{u}", _now()), (f"ui:{u}|{ip}", _now()), (f"ip:{ip}", _now())])
         con.execute("DELETE FROM login_fails WHERE at < ?", (_now() - 86400,))
 
 def clear_fails(username: str):
-    with db() as con: con.execute("DELETE FROM login_fails WHERE key = ?", (f"u:{username.lower()}",))
+    u = username.lower()
+    with db() as con: con.execute("DELETE FROM login_fails WHERE key = ? OR key LIKE ?", (f"u:{u}", f"ui:{u}|%"))
+
+def rate_limited(keys: list[str], limit: int, window_s: int = 3600) -> bool:
+    """Simple rate limit for anonymous endpoints (password reset, access requests) stored in the login_fails table.
+    True when any key already has `limit` hits within `window_s`; otherwise the hit is recorded for every key."""
+    since = _now() - window_s
+    with _lock, db() as con:
+        for k in keys:
+            if con.execute("SELECT COUNT(*) FROM login_fails WHERE key = ? AND at > ?", (k, since)).fetchone()[0] >= limit:
+                return True
+        con.executemany("INSERT INTO login_fails(key, at) VALUES (?, ?)", [(k, _now()) for k in keys])
+    return False
 
 #  sessions
 def create_session(user: User, ip: str | None, user_agent: str | None) -> str:
-    token = secrets.token_urlsafe(32)
-    now = _now()
+    token = secrets.token_urlsafe(32); now = _now()
     with db() as con:
         con.execute("""INSERT INTO sessions(token_hash, user_id, created_at, last_seen, expires_at, ip, user_agent)
-            VALUES (?,?,?,?,?,?,?)""", (_h(token), user.id, now, now, now + SESSION_HOURS * 3600, ip, (user_agent or "")[:200])
-        )
+            VALUES (?,?,?,?,?,?,?)""", (_h(token), user.id, now, now, now + SESSION_HOURS * 3600, ip, (user_agent or "")[:200]))
         con.execute("UPDATE users SET last_login = ? WHERE id = ?", (now, user.id))
         con.execute("DELETE FROM sessions WHERE expires_at < ?", (now,))
     return token
@@ -235,8 +243,7 @@ def session_user(token: str | None) -> User | None:
             return None
         if now - r["s_seen"] > 300:            # sliding expiry (at most once per 5 minutes)
             con.execute("UPDATE sessions SET last_seen = ?, expires_at = ? WHERE token_hash = ?", (now, now + SESSION_HOURS * 3600, th))
-    user = _row_user(r)
-    _SESSION_CACHE[th] = (now, user)
+    user = _row_user(r); _SESSION_CACHE[th] = (now, user)
     if len(_SESSION_CACHE) > 5000: _SESSION_CACHE.clear()
     return user
 
@@ -259,16 +266,14 @@ def issue_token(user: User, purpose: str) -> str:
         # invalidate older tokens with the same purpose
         con.execute("UPDATE tokens SET used_at = ? WHERE user_id = ? AND purpose = ? AND used_at IS NULL", (_now(), user.id, purpose))
         con.execute("INSERT INTO tokens(token_hash, user_id, purpose, expires_at) VALUES (?,?,?,?)",
-            (_h(token), user.id, purpose, _now() + hours * 3600)
-        )
+            (_h(token), user.id, purpose, _now() + hours * 3600))
     return token
 
 def peek_token(token: str, purpose: str) -> User | None:
     with db() as con:
         r = con.execute("""SELECT u.* FROM tokens t JOIN users u ON u.id = t.user_id
             WHERE t.token_hash = ? AND t.purpose = ? AND t.used_at IS NULL AND t.expires_at > ?""",
-            (_h(token or ""), purpose, _now())
-        ).fetchone()
+            (_h(token or ""), purpose, _now())).fetchone()
     return _row_user(r)
 
 def consume_token(token: str, purpose: str, new_password: str) -> User:
@@ -279,15 +284,13 @@ def consume_token(token: str, purpose: str, new_password: str) -> User:
     with db() as con: con.execute("UPDATE tokens SET used_at = ? WHERE token_hash = ?", (_now(), _h(token)))
     return get_user(user.username)
 
-#  project sharing
-SHARE_ACCESS = ("view", "edit")
+
 
 def share_access(owner: str, project: str, grantee: str) -> str | None:
     """'view' | 'edit' when <owner>/<project> is shared with <grantee> (and the grantee is active), else None."""
     with db() as con:
         r = con.execute("""SELECT s.access FROM project_shares s JOIN users u ON u.username = s.grantee
-            WHERE s.owner = ? AND s.project = ? AND s.grantee = ? AND u.status = 'active'""", (owner, project, grantee)
-        ).fetchone()
+            WHERE s.owner = ? AND s.project = ? AND s.grantee = ? AND u.status = 'active'""", (owner, project, grantee)).fetchone()
     return r[0] if r else None
 
 def add_share(owner: str, project: str, grantee: str, access: str, created_by: str) -> dict:
@@ -298,15 +301,13 @@ def add_share(owner: str, project: str, grantee: str, access: str, created_by: s
     with db() as con:
         con.execute("""INSERT INTO project_shares(owner, project, grantee, access, created_by, created_at)
             VALUES (?,?,?,?,?,?) ON CONFLICT(owner, project, grantee) DO UPDATE SET access = excluded.access""",
-            (owner, project, grantee, access, created_by, _now())
-        )
+            (owner, project, grantee, access, created_by, _now()))
     return {"owner": owner, "project": project, "grantee": grantee, "access": access}
 
 def remove_share(owner: str, project: str, grantee: str) -> bool:
     with db() as con:
         return con.execute("DELETE FROM project_shares WHERE owner = ? AND project = ? AND grantee = ?",
-            (owner, project, (grantee or "").lower())
-        ).rowcount > 0
+            (owner, project, (grantee or "").lower())).rowcount > 0
 
 def rename_shares(owner: str, old_project: str, new_project: str):
     with db() as con:

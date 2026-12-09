@@ -5,11 +5,12 @@ export async function initAccountMenu({ toast = () => {}, beforeOpen = () => {} 
     let me = null;
     try {
         const r = await fetch('/auth/me');
-        if (r.ok) me = (await r.json()).user;
+        if (r.ok) { const d = await r.json(); me = d.user ? { ...d.user, role_hint: d.role_hint || null } : null; }
     } catch (e) { /* ignore */ }
     if (me) {
         $('account-name').textContent = me.full_name ? `${me.full_name} (${me.username})` : me.username;
         $('account-role').textContent = me.role;
+        if (me.role_hint) $('account-role').title = me.role_hint;          // viewer: how to get more rights
         $('btn-admin-users').hidden = me.role !== 'admin';
     }
     $('btn-logout')?.addEventListener('click', async () => {

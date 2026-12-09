@@ -124,9 +124,9 @@
                                 </label>
                                 <div class="row2"><label for="wv-pcurve">Speed curve</label>
                                     <select id="wv-pcurve">
-                                        <option value="linear">Linear – true proportion</option>
-                                        <option value="sqrt" selected>Square root – balanced</option>
-                                        <option value="log">Logarithmic – strong</option>
+                                        <option value="linear">Linear - true proportion</option>
+                                        <option value="sqrt" selected>Square root - balanced</option>
+                                        <option value="log">Logarithmic - strong</option>
                                     </select>
                                 </div>
                                 <div class="row2"><label for="wv-pcolor">Colour</label>
@@ -163,7 +163,7 @@
                                 <path id="wv-play-icon" d="M7 4l13 8-13 8z"/>
                             </svg>
                         </button>
-                        <button class="step" id="wv-back" aria-label="Back one step">−1 h</button>
+                        <button class="step" id="wv-back" aria-label="Back one step">-1 h</button>
                         <button class="step" id="wv-fwd" aria-label="Forward one step">+1 h</button>
                         <label class="rate">Speed
                             <select id="wv-rate">
@@ -199,12 +199,7 @@
     </div>
     <script src="https://unpkg.com/leaflet@1.7.1/dist/leaflet.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/flatpickr@4.6.13/dist/flatpickr.min.js"></script>
-    <script>
-        flatpickr(".datetime", {
-            enableTime: true, enableSeconds: true, dateFormat: "Y-m-d H:i:S", time_24hr: true,
-            defaultHour: 0, defaultMinute: 0, defaultSecond: 0
-        });
-    </script>
+    <script src="/src_frontend/services/datePickers.js"></script>
     <script type="module" src="/src_frontend/services/flowRunner.js"></script>
 </body>
 </html>

@@ -25,13 +25,10 @@ def to_naive_utc(ts):
     return ts.tz_convert("UTC").tz_localize(None) if ts.tzinfo is not None else ts
 
 def set_status(processes, key, status, message=None, **extra):
-    info = processes.setdefault(key, {})
-    info["status"] = status
-    if status == "running" and info.get("cancel"):
-        message = "Cancelling download..."
+    info = processes.setdefault(key, {}); info["status"] = status
+    if status == "running" and info.get("cancel"): message = "Cancelling download..."
     if message is not None: info["message"] = message
-    info.update(extra)
-    info["heartbeat"] = time.time()
+    info.update(extra); info["heartbeat"] = time.time()
 
 def is_cancel_requested(processes, key):
     return bool(processes.get(key, {}).get("cancel"))
@@ -84,8 +81,7 @@ def retrieve(client, dataset, request, target, logger, processes, process_key,
             if logger: logger.info(msg)
             last_log = now
         set_status(processes, process_key, "running", msg)
-    if "error" in result:
-        raise result["error"]
+    if "error" in result: raise result["error"]
     if not os.path.exists(target) or os.path.getsize(target) == 0:
         raise ERA5Error(f"CDS returned an empty file: {os.path.basename(target)}")
 
@@ -93,9 +89,7 @@ def var_detector(input_var:list, logger=None):
     selected = list(dict.fromkeys(input_var or []))
     unknown = [v for v in selected if v not in constants.VARIABLES and v not in constants.DERIVED]
     if unknown and logger: logger.warning(f"Ignoring unknown variables: {unknown}")
-    cds_vars = {
-        v: constants.VARIABLES[v] for v in selected if v in constants.VARIABLES and v not in constants.DERIVED
-    }
+    cds_vars = {v: constants.VARIABLES[v] for v in selected if v in constants.VARIABLES and v not in constants.DERIVED}
     if not cds_vars: return [], False, {}
     wants_wind = any(v in constants.DERIVED for v in selected)
     wants_wind = True if wants_wind else False
@@ -124,10 +118,8 @@ def elevation_detector(wanted:list[str], lat:float, lon:float, elevation:float |
     if auto_elevation:
         h_site = get_site_elevation_kartverket(lat, lon)
         if logger:
-            logger.info(
-                f"Site elevation (Kartverket DTM): {h_site:.1f} m" if h_site is not None
-                else "Site elevation not available (outside Norway?) -> no elevation correction."
-            )
+            logger.info(f"Site elevation (Kartverket DTM): {h_site:.1f} m" if h_site is not None
+                else "Site elevation not available (outside Norway?) -> no elevation correction.")
         return h_site
     return None
 
@@ -154,10 +146,8 @@ def cell_area(lat, lon, grid=ERA5_GRID):
 def bilinear_weights(lat, lon, grid=ERA5_GRID):
     lat_s, lat_n, lon_w, lon_e = enclosing_cell(lat, lon, grid)
     fy, fx = (lat - lat_s) / grid, (lon - lon_w) / grid
-    return {
-        (lat_s, lon_w): (1 - fy) * (1 - fx), (lat_s, lon_e): (1 - fy) * fx,
-        (lat_n, lon_w): fy * (1 - fx), (lat_n, lon_e): fy * fx,
-    }
+    return {(lat_s, lon_w): (1 - fy) * (1 - fx), (lat_s, lon_e): (1 - fy) * fx,
+        (lat_n, lon_w): fy * (1 - fx), (lat_n, lon_e): fy * fx}
 
 def month_requests(start_time, end_time, cds_names, area):
     current = datetime(start_time.year, start_time.month, 1)
@@ -170,17 +160,14 @@ def month_requests(start_time, end_time, cds_names, area):
             "year": [str(current.year)], "month": [f"{current.month:02d}"],
             "day": [f"{d:02d}" for d in range(a0.day, a1.day + 1)],
             "time": [f"{h:02d}:00" for h in hours],
-            "area": area, "data_format": "netcdf", "download_format": "zip",
-        }
+            "area": area, "data_format": "netcdf", "download_format": "zip"}
         current += relativedelta(months=1)
 
 def orography_request(start_time, area):
-    return {
-        "product_type": ["reanalysis"], "variable": ["geopotential"],
+    return {"product_type": ["reanalysis"], "variable": ["geopotential"],
         "year": [str(start_time.year)], "month": [f"{start_time.month:02d}"],
         "day": [f"{start_time.day:02d}"], "time": [f"{start_time.hour:02d}:00"],
-        "area": area, "data_format": "netcdf", "download_format": "zip",
-    }
+        "area": area, "data_format": "netcdf", "download_format": "zip"}
 
 def normalize_dataset(ds, processes, key_process, logger=None):
     if "valid_time" in ds.variables and "time" not in ds.dims:
@@ -199,10 +186,9 @@ def normalize_dataset(ds, processes, key_process, logger=None):
                   
 def open_download(path, extract_dir, processes, key_process, logger=None):
     if zipfile.is_zipfile(path):
-        shutil.rmtree(path, ignore_errors=True)
+        shutil.rmtree(extract_dir, ignore_errors=True)
         os.makedirs(extract_dir, exist_ok=True)
-        with zipfile.ZipFile(path) as zf:
-            zf.extractall(extract_dir)
+        functions.safe_extract(path, extract_dir)
         nc_files = sorted(glob.glob(os.path.join(extract_dir, "**", "*.nc"), recursive=True))
     else: nc_files = [path]
     if not nc_files:
@@ -233,15 +219,13 @@ def resolve_names(ds, wanted, processes, key_process, logger=None):
     found, missing = {}, []
     for s in wanted:
         if s in ds.data_vars:
-            found[s] = s
-            continue
+            found[s] = s; continue
         alias = next((a for a in constants.ALIASES.get(s, ()) if a in ds.data_vars), None)
         if alias: found[s] = alias
         else: missing.append(s)
     leftover = [v for v in data_vars if v not in found.values() and v != "z"]
     if len(missing) == 1 and len(leftover) == 1:
-        found[missing[0]] = leftover[0]
-        missing = []
+        found[missing[0]] = leftover[0]; missing = []
     if missing:
         msg = f"Variables not found in ERA5 file: {missing}. Available: {data_vars}"
         if logger: logger.error(msg)
@@ -255,15 +239,13 @@ def block_to_frame(ds, wanted, lat, lon, method, processes, key_process, logger=
     for short, real in names.items():
         da = pt[real]
         extra = [d for d in da.dims if d != "time"]
-        if extra:
-            da = da.isel({d: 0 for d in extra})
+        if extra: da = da.isel({d: 0 for d in extra})
         cols[short] = da.values.astype("float64")
         units[short] = ds[real].attrs.get("units", "")
     df = pd.DataFrame(cols, index=pd.DatetimeIndex(pt["time"].values, name="time"))
     h_era = None
     if "z" in pt.data_vars:
-        z = pt["z"]
-        z = z.isel({d: 0 for d in z.dims}) if z.dims else z
+        z = pt["z"]; z = z.isel({d: 0 for d in z.dims}) if z.dims else z
         h_era = float(z.values) / constants.G
     return df, units, h_era
 
@@ -293,8 +275,7 @@ def apply_elevation_correction(df, h_era, h_site, logger):
         if col in df:
             df[col] = df[col] - lapse * dh
             logger.info(f"  {col}: {-lapse * dh:+.2f} K")
-    if "d2m" in df and "t2m" in df:
-        df["d2m"] = np.minimum(df["d2m"], df["t2m"])
+    if "d2m" in df and "t2m" in df: df["d2m"] = np.minimum(df["d2m"], df["t2m"])
     if "sp" in df:
         t_ref = t_era if t_era is not None else pd.Series(288.15 - constants.LAPSE_T * h_era, index=df.index)
         t_mean = t_ref - constants.LAPSE_T * dh / 2.0
@@ -320,8 +301,7 @@ def add_wind(df):
     return df
 
 def active_job_ids(client, limit=100):
-    if DSClient is None or not isinstance(client, DSClient):
-        return []
+    if DSClient is None or not isinstance(client, DSClient): return []
     return client.get_jobs(limit=limit, status=cast(Any, constants.ACTIVE_STATES)).request_ids
 
 def delete_active_jobs(api_key, datasets=(constants.DATASET_GRID, constants.DATASET_POINT), logger=None):
@@ -330,12 +310,10 @@ def delete_active_jobs(api_key, datasets=(constants.DATASET_GRID, constants.DATA
         try:
             remote = client.get_remote(rid) # type: ignore[attr-defined]
             if datasets and remote.collection_id not in datasets: continue
-            remote.delete()
-            deleted += 1
+            remote.delete(); deleted += 1
             if logger: logger.info(f"Deleted CDS request {rid} ({remote.collection_id})")
         except Exception as e:
-            if logger:
-                logger.warning(f"Could not delete CDS request {rid}: {e}")
+            if logger: logger.warning(f"Could not delete CDS request {rid}: {e}")
     return deleted
 
 def _check_location(lat, lon):
@@ -392,8 +370,7 @@ def _nve_gts_wind(lat, lon, start_utc, end_utc, processes, process_key, logger):
 
 def era5_point_series(api_key, lat, lon, start_utc, end_utc, cds_vars, processes, process_key,
     workdir, logger, method="bilinear", h_site=None, max_wait_s=6 * 3600):
-    if method not in ("bilinear", "nearest"):
-        raise ERA5Error(f"Unknown interpolation method: {method}")
+    if method not in ("bilinear", "nearest"): raise ERA5Error(f"Unknown interpolation method: {method}")
     t0 = start_utc.tz_convert(None).to_pydatetime()
     t1 = (end_utc - pd.Timedelta(hours=1)).tz_convert(None).to_pydatetime()
     wanted = list(dict.fromkeys(cds_vars.values()))
@@ -479,10 +456,8 @@ def _meteo_wind(directory, source, lat, lon, hours, processes, process_key, logg
         logger.warning("Source terrain height unknown -> no elevation correction.")
     out = data_functions.point_table(df, hours, lat, lon, ["wind_speed", "wind_direction"], h_src, h_site, logger)
     out.index = pd.DatetimeIndex(out.index).tz_localize("UTC")
-    return out.rename(columns={
-        "wind_speed": constants.NVE_THEMES["windSpeed10m1h"],
-        "wind_direction": constants.NVE_THEMES["windDirection10m1h"]}
-    )
+    return out.rename(columns={"wind_speed": constants.NVE_THEMES["windSpeed10m1h"],
+        "wind_direction": constants.NVE_THEMES["windDirection10m1h"]})
 
 def wind_job(directory, logger, workdir, csv_path, **kwargs):
     api_key, source = kwargs["api_key"], kwargs["source"]
@@ -499,10 +474,8 @@ def wind_job(directory, logger, workdir, csv_path, **kwargs):
     logger.info(f"Source: {label} | location lat={la}, lon={lo}")
     logger.info(f"Local: {start} -> {end} ({time_zone}) | UTC: {hours[0]} -> {hours[-1]} ({len(hours)} hours)")
     logger.info("=" * 70)
-    if source == "open-meteo":
-        out = _meteo_wind(directory, source, la, lo, hours, processes, process_key, logger)
-    elif source == "nve-gts":
-        out = _nve_gts_wind(la, lo, start_utc, end_utc, processes, process_key, logger)
+    if source == "open-meteo": out = _meteo_wind(directory, source, la, lo, hours, processes, process_key, logger)
+    elif source == "nve-gts": out = _nve_gts_wind(la, lo, start_utc, end_utc, processes, process_key, logger)
     elif source == "era5":
         cds_key = (api_key or os.getenv("CDS_API_KEY") or "").strip()
         if not cds_key: raise ERA5Error("Missing CDS API key.")
@@ -517,8 +490,7 @@ def wind_job(directory, logger, workdir, csv_path, **kwargs):
     check_cancel(processes, process_key)
     out = out.round({constants.NVE_THEMES["windSpeed10m1h"]: 3, constants.NVE_THEMES["windDirection10m1h"]: 1})
     out.index = functions.utc_to_local(out.index, time_zone)
-    out.index.name = "Time"
-    _save_csv(out.reset_index(), csv_path)
+    out.index.name = "Time"; _save_csv(out.reset_index(), csv_path)
     logger.info(f"Wind saved: {csv_path} ({len(out)} rows)")
     logger.info("Weather download completed successfully.")
     return "Weather download completed successfully.\n\n"
@@ -554,5 +526,4 @@ def wind_downloader(directory, api_key, source, processes, process_key, key, lat
     start, end, time_zone, logger, method="bilinear", max_wait_hours=2):
     _run_job(directory, processes, process_key, key, logger, wind_job,
         api_key=api_key, source=source, lat=lat, lon=lon, start=start, end=end, 
-        time_zone=time_zone, method=method, max_wait_hours=max_wait_hours
-    )
+        time_zone=time_zone, method=method, max_wait_hours=max_wait_hours)

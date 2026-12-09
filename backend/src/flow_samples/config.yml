@@ -30,9 +30,6 @@ weather_forcing:
   uri: forcing/weather_forcing.nc
   driver:
     name: raster_xarray
-  data_adapter:
-    unit_mult:
-      press_msl: 0.01
   metadata:
     category: meteo
     crs: 25833

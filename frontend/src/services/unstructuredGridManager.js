@@ -1,7 +1,7 @@
 import { setupTabs } from "./tabManager.js";
 import { initMap } from "./visualizationMap.js";
-import { getUser, signalSender, jsonLoader, deleteTable,
-    fillTable, addRowToTable, getProjectList
+import { getUser, signalSender, jsonLoader, deleteTable, fillTable, 
+    addRowToTable, getProjectList, escapeHtml
 } from "./commonFunctions.js";
 import { gridPlotter, polygonPlotter, toggleMoveMode, orthoPlotter,
     getColorFromValue, updateColorbar, plotUnstructuredGrid
@@ -22,7 +22,7 @@ const obj = {
     moveCheckbox: $("move-checkbox"), deleteCheckbox: $("delete-checkbox"),
     scaleSelector: $("scale-factor"), scaleFactor: $("custom-scale-factor"),
     orthoCheckbox: $("orthogonality-checkbox"), createGrid: $("generate-grid"),
-    chartDiv: $("myChart-grid"), saveGrid: $("save-grid"), 
+    chartDiv: $("myChart-grid"), saveGrid: $("save-grid"), gridMinDepth: $("grid-min-depth"), 
     interpolateDelete: $("interpolate-grid-delete"), interpolateHide: $("interpolate-grid-hide"),
     interpolateGrid: $("interpolate-grid"), interpolateMapBtn: $("interpolate-grid-pick-btn"),
     interpolateCSVBtn: $("interpolate-grid-csv-btn"), interpolateFile: $("interpolate-grid-csv"),
@@ -36,7 +36,9 @@ const obj = {
     colorBarContainer: $("custom-colorbar-grid"), colorBarColor: $("colorbar-gradient"),
     colorBarTitle: $("colorbar-title"), colorBarLabel: $("colorbar-label"),
     optimizeCloseBtn: $("optimization-close"), checkGridBtn: $("check-grid"),
-    orthoTarget: $("ortho-limit-inner"), orthoBoundaryTarget: $("ortho-limit-boundary"),
+    localCount: $("local-count"), localFindBtn: $("local-find-btn"), localDrawCheckbox: $("local-draw-checkbox"),
+    localClearBtn: $("local-clear-btn"), localBand: $("local-band"), localIterations: $("local-iterations"),
+    localOptimizeBtn: $("local-optimize-btn"), localUndoBtn: $("local-undo-btn"),
 };
 
 const row = ['Name', 'Municipality', 'Area', 'Perimeter', 'Max Depth', 'Min Depth', 'Average Depth'];
@@ -49,53 +51,45 @@ let currentProject = null, mapContainer = null, timeOut = null, lakesData = {},
     refineChecked = false, pointContainer = [], html = null, tempLine = null,
     moveChecked = false, deleteChecked = false, levelValue = null, lakeList = [],
     activeProject = null, isRunning = false, logInterval = null, pointLayer = null,
-    qualityLayer = null;
+    qualityLayer = null, localDrawChecked = false, localPoints = [], localLine = null,
+    localAreaLayer = null, localWorstLayer = null, runningLocal = false;
 
 const hoverTooltip = L.tooltip({
-    permanent: false, direction: 'bottom',
-    sticky: true, offset: [0, 10], className: 'custom-tooltip'
+    permanent: false, direction: 'bottom', sticky: true, offset: [0, 10], className: 'custom-tooltip'
 });
 
 setupTabs(document); await getProject();
 const mapObj = await initMap('leaflet-map-grid'); 
-mapOptions(mapObj); lakeOptions(); dataBaseOptions(); unGridManager(); 
-
-// Orthogonality limits typed by the user (0 < value < 1). null (after an alert) when invalid.
-function readOrthoLimits() {
-    const inner = Number(obj.orthoTarget?.value ?? 0.02), boundary = Number(obj.orthoBoundaryTarget?.value ?? 0.05);
-    const ok = v => Number.isFinite(v) && v > 0 && v < 1;
-    if (!ok(inner) || !ok(boundary)) {
-        alert("Orthogonality limits must be numbers between 0 and 1 (e.g. 0.02 inside, 0.05 at the boundary)."); return null;
-    }
-    return { orthoTarget: inner, orthoBoundaryTarget: boundary };
-}
+mapOptions(mapObj); lakeOptions(); dataBaseOptions(); 
+unGridManager(); localGridManager();
 
 // Readable orthogonality block for the Check Grid report and the end of an optimization
 function orthoReport(o) {
     if (!o || !o.n) return 'Orthogonality: no flow links.';
-    const part = (name, p) => p && p.n
-        ? `  ${name}: ${p.n} links, max ${p.max}, 95% ${p.p95}, over limit ${p.limit}: ${p.over_limit}`
-        : `  ${name}: no links`;
-    const verdict = o.ok ? 'both limits met'
-        : (o.interior?.over_limit > 0 ? 'the INNER grid exceeds its limit' : 'only cells along the BOUNDARY exceed their limit');
+    const part = (name, p) => p && p.n ? `  ${name}: ${p.n} links, max ${p.max}, 95% below ${p.p95}` : `  ${name}: no links`;
     return [
         `Orthogonality (0 = perfect): max ${o.max}, mean ${o.mean}, 95% of links below ${o.p95}`,
-        `  Links over 0.02: ${o.over_002} of ${o.n}   over 0.05: ${o.over_005}`,
-        part('Inner grid', o.interior), part('Boundary band', o.boundary),
-        `  -> ${verdict}`
+        part('Inner grid', o.interior), part('Along the boundary', o.boundary)
     ].join('\n');
 }
 
 async function getProject() { 
-    const user = await getUser();
-    currentProject = user.split('/').pop();
+    const user = await getUser(); currentProject = user.split('/').pop();
 }
 
 async function mapOptions(map) { 
     mapContainer = map.getContainer(); pointLayer = L.layerGroup().addTo(map);
     interpolatedLayer = L.layerGroup().addTo(map);
+    localAreaLayer = L.featureGroup().addTo(map); localWorstLayer = L.layerGroup().addTo(map);
     map.on('mousemove', function (e) { 
         mapContainer.style.cursor = "grab";
+        if (localDrawChecked) {
+            mapContainer.style.cursor = "crosshair";
+            html = localPoints.length === 0 ? 'Draw an area to optimize with the left-mouse button'
+                : 'Close the area with the right-mouse button';
+            hoverTooltip.setLatLng(e.latlng).setContent(html); map.openTooltip(hoverTooltip);
+            return;
+        }
         if (refineChecked) {
             if (pointContainer.length === 0) { html = "Select start point to refine<br>Id of the start point < Id of the end point"; }
             hoverTooltip.setLatLng(e.latlng).setContent(html);
@@ -132,6 +126,12 @@ async function mapOptions(map) {
         }
     });
     map.on('click', async function (e) {
+        if (localDrawChecked) {                  // vertex of an area for the local optimization
+            localPoints.push([e.latlng.lat, e.latlng.lng]);
+            if (localLine) localLine.setLatLngs(localPoints);
+            else localLine = L.polyline(localPoints, { color: 'darkorange', weight: 2, dashArray: '4 4' }).addTo(map);
+            return;
+        }
         if (drawChecked) { 
             mapContainer.style.cursor = "crosshair";
             // Add marker
@@ -186,16 +186,14 @@ async function mapOptions(map) {
                 }
                 const depth = Number(value);
                 const point = {
-                    id: crypto.randomUUID(), lat: latlng.lat, lng: latlng.lng, 
-                    Depth: depth, marker: marker
+                    id: crypto.randomUUID(), lat: latlng.lat, 
+                    lng: latlng.lng, Depth: depth, marker: marker
                 };
                 interpolatedPoints.push(point);
                 marker._interpolatedIndex = interpolatedPoints.length - 1;
                 marker.feature = {
                     type: 'Feature', properties: { Depth: depth },
-                    geometry: { type: 'Point',
-                        coordinates: [latlng.lng, latlng.lat]
-                    }
+                    geometry: { type: 'Point', coordinates: [latlng.lng, latlng.lat] }
                 };
                 marker.bindTooltip(`
                     <b>Lat:</b> ${latlng.lat.toFixed(10)}<br>
@@ -217,6 +215,13 @@ async function mapOptions(map) {
     });
     map.on('contextmenu', async function (e) { 
         e.originalEvent.preventDefault();
+        if (localDrawChecked) {                  // close the area (drawing stays on for the next one)
+            e.originalEvent.preventDefault();
+            if (localPoints.length < 3) { alert("An area must have at least 3 points."); return; }
+            addLocalArea(localPoints, false);
+            localPoints = []; localLine = clearMap(localLine, map); map.closeTooltip(hoverTooltip);
+            return;
+        }
         if (drawChecked) { 
             if (pointContainer.length < 3) { 
                 alert("Polygon must have at least 3 points."); return; 
@@ -277,9 +282,7 @@ function editDepth(marker, map) {
         if (!marker.feature) {
             marker.feature = {
                 type: 'Feature', properties: {},
-                geometry: { type: 'Point',
-                    coordinates: [latlng.lng, latlng.lat]
-                }
+                geometry: { type: 'Point', coordinates: [latlng.lng, latlng.lat] }
             };
         }
         marker.feature.properties.Depth = newDepth;
@@ -367,7 +370,7 @@ async function dataBaseOptions() {
         }
         if (Object.keys(lakesData).length === 0) { await loadLakes(currentProject); }
         obj.lakeSelector.innerHTML = lakesData[selectedLake]
-            .map(name => `<option value="${name}">${name}</option>`).join(''); 
+            .map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join(''); 
         obj.lakeSelector.value = lakesData[selectedLake][0]; 
         obj.lakeSelector.dispatchEvent(new Event('change'));
     });
@@ -625,35 +628,35 @@ function unGridManager() {
         if (pointLayer === null) { alert("Please generate vertexes first."); return; }
         if (e.target.disabled) return;
         const levelSelector = obj.scaleSelector.value, pointCollection = [];
-    levelValue = levelSelector === "auto" ? '' : Number(obj.scaleFactor.value);
-    if (levelValue !== '' && (!Number.isFinite(levelValue) || levelValue <= 0)) {
-        alert("Scale factor must be a positive number."); return;
-    }
-    pointLayer.eachLayer(layer => {
-        const latlng = layer.getLatLng();
-        pointCollection.push([latlng.lat, latlng.lng]);
-    });
-    if (pointCollection.length < 3) { alert("Polygon must have at least 3 vertexes."); return; }
-    const contents = { projectName: currentProject, pointCollection: pointCollection, levelValue: levelValue };
-    e.target.disabled = true; let response = null;
-    signalSender('showOverlay', 'Generating an Unstructured Grid.\nPlease wait...');
-    try { response = await jsonLoader('grid_creator', contents); }
-    catch (error) { alert(`Grid generation failed: ${error.message || error}`); return; }
-    finally { signalSender('hideOverlay'); e.target.disabled = false; }
-    if (!response || response.status === "error") {
-        alert(response?.message || "Grid generation failed (no response from server)."); return;
-    }
-    gridLayer = clearMap(gridLayer, mapObj); orthoLayer = clearMap(orthoLayer, mapObj);
-    qualityLayer = clearMap(qualityLayer, mapObj);
-    gridLayer = await plotUnstructuredGrid(response.content.polygon, mapObj);
-    interpolatedPointLayer = clearMap(interpolatedPointLayer, mapObj);
-    gridPoints = clearMap(gridPoints, mapObj);
-    gridPoints = await plotUnstructuredGrid(response.content.point, mapObj, 'black');
-    moveChecked = false; obj.moveCheckbox.checked = false;
-    refineChecked = false; obj.refinementCheckbox.checked = false;
-    obj.refinementCheckbox.dispatchEvent(new Event('change'));
-    obj.depthCheckbox.checked = false; obj.depthCheckbox.dispatchEvent(new Event('change'));
-    obj.orthoCheckbox.checked = false; obj.orthoCheckbox.dispatchEvent(new Event('change'));
+        levelValue = levelSelector === "auto" ? '' : Number(obj.scaleFactor.value);
+        if (levelValue !== '' && (!Number.isFinite(levelValue) || levelValue <= 0)) {
+            alert("Scale factor must be a positive number."); return;
+        }
+        pointLayer.eachLayer(layer => {
+            const latlng = layer.getLatLng();
+            pointCollection.push([latlng.lat, latlng.lng]);
+        });
+        if (pointCollection.length < 3) { alert("Polygon must have at least 3 vertexes."); return; }
+        const contents = { projectName: currentProject, pointCollection: pointCollection, levelValue: levelValue };
+        e.target.disabled = true; let response = null;
+        signalSender('showOverlay', 'Generating an Unstructured Grid.\nPlease wait...');
+        try { response = await jsonLoader('grid_creator', contents); }
+        catch (error) { alert(`Grid generation failed: ${error.message || error}`); return; }
+        finally { signalSender('hideOverlay'); e.target.disabled = false; }
+        if (!response || response.status === "error") {
+            alert(response?.message || "Grid generation failed (no response from server)."); return;
+        }
+        gridLayer = clearMap(gridLayer, mapObj); orthoLayer = clearMap(orthoLayer, mapObj);
+        qualityLayer = clearMap(qualityLayer, mapObj);
+        gridLayer = await plotUnstructuredGrid(response.content.polygon, mapObj);
+        interpolatedPointLayer = clearMap(interpolatedPointLayer, mapObj);
+        gridPoints = clearMap(gridPoints, mapObj);
+        gridPoints = await plotUnstructuredGrid(response.content.point, mapObj, 'black');
+        moveChecked = false; obj.moveCheckbox.checked = false;
+        refineChecked = false; obj.refinementCheckbox.checked = false;
+        obj.refinementCheckbox.dispatchEvent(new Event('change'));
+        obj.depthCheckbox.checked = false; obj.depthCheckbox.dispatchEvent(new Event('change'));
+        obj.orthoCheckbox.checked = true; obj.orthoCheckbox.dispatchEvent(new Event('change'));
     });
     // Generate orthogonality
     obj.orthoCheckbox.addEventListener('change', async (e) => {
@@ -704,7 +707,7 @@ function unGridManager() {
         gridLayer = clearMap(gridLayer, mapObj);
         if (isRunning) { alert("Grid optimization is running."); return; }
         if (pointLayer === null) { alert("Please generate grid first."); return; }
-        const iterations = Number(obj.iterationValue.value);
+        runningLocal = false; const iterations = Number(obj.iterationValue.value);
         if (isNaN(iterations)) { alert("Please enter a valid number of iterations."); return; }
         const levelFrom = Number(obj.valueFrom.value), levelTo = Number(obj.valueTo.value);
         if (isNaN(levelFrom) || isNaN(levelTo) || levelFrom <= 0 || levelTo <= 0 || levelFrom >= levelTo) {
@@ -715,7 +718,6 @@ function unGridManager() {
             const latlng = layer.getLatLng(); pointCollection.push([latlng.lat, latlng.lng]);
         });
         if (pointCollection.length === 0) { alert("No vertexes found."); return; }
-        const limits = readOrthoLimits(); if (!limits) return;
         pointCollection.push(pointCollection[0]);
         // Reset UI
         activeProject = currentProject; isRunning = true;
@@ -723,7 +725,7 @@ function unGridManager() {
         obj.menuContent.style.display = 'none'; obj.optimizeCloseBtn.innerText = 'Stop';
         const contents = { projectName: currentProject, pointCollection: pointCollection,
             autoMode: autoChecked, customMode: customChecked, iterations: iterations, 
-            levelFrom: levelFrom, levelTo: levelTo, ...limits
+            levelFrom: levelFrom, levelTo: levelTo
         };
         try {
             const start = await jsonLoader('start_grid_optimization', contents);
@@ -740,7 +742,9 @@ function unGridManager() {
     obj.optimizeCloseBtn.addEventListener('click', async (e) => {
         const value = e.target.innerText;
         if (value === 'Stop') {
-            const response = await jsonLoader('stop_grid_optimization', {projectName: currentProject});
+            const response = await jsonLoader('stop_grid_optimization', 
+                { projectName: currentProject, local: runningLocal }
+            );
             if (response.status === "error") { alert(response.message); }
             isRunning = false; e.target.innerText = 'Close and Plot Grid';
         } else if (value === 'Close and Plot Grid') {
@@ -810,8 +814,7 @@ function unGridManager() {
         e.target.disabled = true; signalSender('showOverlay', 'Checking the grid.\nPlease wait...');
         let res = null;
         const gridPoints = interpolatedPointLayer ? interpolatedPointLayer.toGeoJSON() : null;   // interpolated node depths
-        const limits = readOrthoLimits(); if (!limits) return;
-        try { res = await jsonLoader('grid_quality_check', { projectName: currentProject, gridPoints: gridPoints, ...limits }); }
+        try { res = await jsonLoader('grid_quality_check', { projectName: currentProject, gridPoints: gridPoints }); }
         catch (error) { res = { status: 'error', message: error.message || String(error) }; }
         finally { signalSender('hideOverlay'); e.target.disabled = false; }
         if (!res || res.status === 'error') { alert(`Grid check failed: ${res?.message || 'no response from server'}`); return; }
@@ -853,6 +856,8 @@ function unGridManager() {
     });
     obj.saveGrid.addEventListener('click', async () => {
         if (interpolatedPointLayer === null) { alert("No interpolated grid found. Please interpolate grid first."); return; }
+        const minDepth = parseFloat(obj.gridMinDepth.value);
+        if (!Number.isFinite(minDepth) || minDepth < 0) { alert("Min. depth must be a number ≥ 0 (0 = off)."); return; }
         if (!window.showSaveFilePicker) {
             alert("Your browser does not support choosing a save location.\nPlease use a recent version of Chrome or Edge.");
             return;
@@ -868,7 +873,7 @@ function unGridManager() {
         try {
             const response = await fetch('/grid_saver', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ projectName: currentProject, gridPoints: interpolatedPointLayer.toGeoJSON() })
+                body: JSON.stringify({ projectName: currentProject, gridPoints: interpolatedPointLayer.toGeoJSON(), minDepth })
             });
             const type = response.headers.get('content-type') || '';
             if (!response.ok || type.includes('application/json')) {
@@ -877,7 +882,10 @@ function unGridManager() {
             }
             const writable = await fileHandle.createWritable();
             await writable.write(await response.blob()); await writable.close();
-            alert('Grid saved successfully.');
+            const nShallow = parseInt(response.headers.get('X-Min-Depth-Nodes') || '0', 10);
+            alert('Grid saved successfully.' + (nShallow > 0
+                ? `\n${nShallow} node(s) shallower than ${minDepth} m were set to ${minDepth} m depth.` : '')
+            );
         } catch (error) { alert(error.message); }
         finally { signalSender('hideOverlay'); }
     });
@@ -923,11 +931,9 @@ async function addItems(currentProject, value) {
         var div = document.createElement('div'); 
         div.textContent = lake; 
         div.addEventListener('click', () => { 
-            obj.lakeSearcher.value = lake; 
-            obj.municipalityList.value = ''; 
-            obj.lakeSelector.innerHTML = `<option value="${lake}">${lake}</option>`; 
-            obj.sugesstionLake.style.display = 'none'; 
-            obj.lakeSelector.dispatchEvent(new Event('change')); 
+            obj.lakeSearcher.value = lake; obj.municipalityList.value = ''; 
+            obj.lakeSelector.innerHTML = `<option value="${escapeHtml(lake)}">${escapeHtml(lake)}</option>`; 
+            obj.sugesstionLake.style.display = 'none'; obj.lakeSelector.dispatchEvent(new Event('change')); 
         }); 
         obj.sugesstionLake.appendChild(div); 
     }); 
@@ -1153,6 +1159,7 @@ async function resetMap(map){
     depthPointLayer = clearMap(depthPointLayer, map);
     interpolatedLayer = clearMap(interpolatedLayer, map);
     interpolatedPointLayer = clearMap(interpolatedPointLayer, map);
+    clearLocalAreas();
 }
 
 function clearMap(layer, map) {
@@ -1160,24 +1167,27 @@ function clearMap(layer, map) {
     return null;
 }
 
-function updateLog(project, chartDiv, progress_bar, progress_text, seconds, map){
+function updateLog(project, chartDiv, progress_bar, progress_text, seconds, map, local = false){
     activeProject = project; isRunning = true;
     if (logInterval !== null) { clearInterval(logInterval); logInterval = null; }
     const pollStatus = async () => {
         if (activeProject !== project) { clearInterval(logInterval); logInterval = null; return; }
         try {
-            const statusRes = await jsonLoader('check_grid_optimization', {projectName: project});
+            const statusRes = await jsonLoader('check_grid_optimization', { projectName: project, local: local });
             progress_text.innerText = statusRes.message; progress_bar.value = statusRes.progress;
             if (statusRes.status === "finished" || statusRes.status === "stopped") {
                 clearInterval(logInterval); logInterval = null; isRunning = false;
-                if (statusRes.grid) { 
+                if (statusRes.grid && local) {        // local: cells and nodes of the changed grid
+                    await showGrid(statusRes.grid, map); localWorstLayer.clearLayers();
+                } else if (statusRes.grid) { 
                     gridLayer = clearMap(gridLayer, map); qualityLayer = clearMap(qualityLayer, map);
                     gridLayer = await plotUnstructuredGrid(statusRes.grid, map);
                     obj.orthoCheckbox.checked = true; obj.orthoCheckbox.dispatchEvent(new Event('change'));
-                } else { alert('No grid has been found. Consider running the optimization again.'); }
+                } else if (!local) { alert('No grid has been found. Consider running the optimization again.'); }
                 if (statusRes.final_stats) progress_text.innerText = `${statusRes.message}\n${orthoReport(statusRes.final_stats)}`;
-                if (statusRes.his?.length) await orthoPlotter(statusRes.his, chartDiv, 'Step', 'Orthogonality',
-                    'Orthogonality History', statusRes.target, statusRes.boundary_target);
+                if (statusRes.his?.length) {
+                    await orthoPlotter(statusRes.his, chartDiv, 'Step', 'Orthogonality', 'Orthogonality History');
+                }
                 obj.optimizeCloseBtn.innerText = "Close and Plot Grid"; return;
             }
             if (statusRes.status === "failed") {
@@ -1185,13 +1195,98 @@ function updateLog(project, chartDiv, progress_bar, progress_text, seconds, map)
                 alert(statusRes.message); return;
             }
             // Plotting Orthogonality
-            await orthoPlotter(statusRes.his, chartDiv, 'Step', 'Orthogonality', 
-                'Orthogonality History', statusRes.target, statusRes.boundary_target
-            );
+            await orthoPlotter(statusRes.his, chartDiv, 'Step', 'Orthogonality', 'Orthogonality History');
         } catch (error) { 
             alert("Polling error: " + (error.message || error)); isRunning = false;
             clearInterval(logInterval); logInterval = null; 
         }
     }
     logInterval = setInterval(pollStatus, seconds * 1000); pollStatus(); 
+}
+
+// Local optimization: only the nodes inside the selected areas (+ a transition band) move
+function localGridManager() {
+    obj.localDrawCheckbox.addEventListener('change', (e) => {
+        localDrawChecked = e.target.checked; localPoints = []; localLine = clearMap(localLine, mapObj);
+        if (localDrawChecked) {           // only one drawing tool at a time
+            drawChecked = false; refineChecked = false; deleteChecked = false; moveChecked = false; interpolateCheked = false;
+        } else { mapContainer.style.cursor = "auto"; mapObj.closeTooltip(hoverTooltip); }
+    });
+    obj.localFindBtn.addEventListener('click', async (e) => {
+        if (gridLayer === null) { alert("Please generate or optimize a grid first."); return; }
+        const count = Number(obj.localCount.value);
+        if (!Number.isInteger(count) || count < 1 || count > 100) { alert("Worst links must be a whole number from 1 to 100."); return; }
+        e.target.disabled = true; let res = null;
+        try { res = await jsonLoader('grid_worst_links', { projectName: currentProject, count: count }); }
+        catch (error) { res = { status: 'error', message: error.message || String(error) }; }
+        finally { e.target.disabled = false; }
+        if (!res || res.status === 'error') { alert(res?.message || 'No response from server.'); return; }
+        localWorstLayer.clearLayers();
+        localAreaLayer.eachLayer(l => { if (l.options.suggested) localAreaLayer.removeLayer(l); });   // keep drawn areas
+        res.content.forEach((link, i) => {
+            L.circleMarker([link.lat, link.lon], { radius: 7, color: 'red', weight: 3, fillOpacity: 0 })
+                .bindTooltip(`#${i + 1} orthogonality ${link.orth}`, { sticky: true, direction: 'top' })
+                .addTo(localWorstLayer);
+            addLocalArea(link.area, true, `#${i + 1}: circle of ${link.radius} m around a link with orthogonality ${link.orth}`);
+        });
+        if (localAreaLayer.getLayers().length) mapObj.fitBounds(localAreaLayer.getBounds(), { maxZoom: mapObj.getZoom() });
+    });
+    obj.localClearBtn.addEventListener('click', () => clearLocalAreas());
+    obj.localOptimizeBtn.addEventListener('click', async () => {
+        if (isRunning) { alert("An optimization is running."); return; }
+        if (gridLayer === null) { alert("Please generate or optimize a grid first."); return; }
+        const areas = localAreaLayer.getLayers().map(l => l.getLatLngs()[0].map(p => [p.lat, p.lng]));
+        if (!areas.length) { alert("Select at least one area: Find Worst Links or Draw Area."); return; }
+        const iterations = Number(obj.localIterations.value), band = Number(obj.localBand.value);
+        if (!Number.isInteger(iterations) || iterations < 1 || iterations > 2000) {
+            alert("Iterations must be a whole number from 1 to 2000."); return;
+        }
+        if (!Number.isFinite(band) || band < 0 || band > 5) { alert("Transition must be a number of cells from 0 to 5."); return; }
+        obj.localDrawCheckbox.checked = false; obj.localDrawCheckbox.dispatchEvent(new Event('change'));
+        obj.progressbarGrid.value = 0; obj.progressTextGrid.innerText = '';
+        let start = null;
+        try {
+            start = await jsonLoader('start_local_optimization', { projectName: currentProject, areas: areas, 
+                iterations: iterations, bandCells: band });
+        } catch (error) { start = { status: 'error', message: error.message || String(error) }; }
+        if (!start || start.status === 'error') { alert(start?.message || 'Failed to start the local optimization.'); return; }
+        runningLocal = true; activeProject = currentProject; isRunning = true;
+        obj.leafletContainer.style.display = 'none'; obj.plotContainer.style.display = 'flex';
+        obj.menuContent.style.display = 'none'; obj.optimizeCloseBtn.innerText = 'Stop';
+        updateLog(currentProject, obj.chartDiv, obj.progressbarGrid, obj.progressTextGrid, 1, mapObj, true);
+    });
+    obj.localUndoBtn.addEventListener('click', async () => {
+        if (isRunning) { alert("An optimization is running."); return; }
+        let res = null;
+        try { res = await jsonLoader('undo_local_optimization', { projectName: currentProject }); }
+        catch (error) { res = { status: 'error', message: error.message || String(error) }; }
+        if (!res || res.status === 'error') { alert(res?.message || 'No response from server.'); return; }
+        await showGrid(res.content, mapObj); alert(res.message);
+    });
+}
+
+// An area to optimize: suggested = made by "Find Worst Links" (replaced on the next search); a click removes it
+function addLocalArea(latlngs, suggested, tooltip = 'Area to optimize') {
+    const area = L.polygon(latlngs, { color: 'darkorange', weight: 2, dashArray: suggested ? '4 4' : null,
+        fillOpacity: 0.08, suggested: suggested });
+    area.bindTooltip(`${tooltip}<br>Click to remove`, { sticky: true, direction: 'top' });
+    area.on('click', (ev) => {
+        if (localDrawChecked) return;            // a click while drawing adds a vertex
+        L.DomEvent.stopPropagation(ev); localAreaLayer.removeLayer(area);
+    });
+    area.addTo(localAreaLayer);
+}
+
+function clearLocalAreas() {
+    localAreaLayer?.clearLayers(); localWorstLayer?.clearLayers();
+    localPoints = []; localLine = clearMap(localLine, mapObj);
+}
+
+// Cells and nodes of a grid returned by the server ({polygon, point}) + refresh the orthogonality layer
+async function showGrid(content, map) {
+    gridLayer = clearMap(gridLayer, map); qualityLayer = clearMap(qualityLayer, map);
+    gridLayer = await plotUnstructuredGrid(content.polygon, map);
+    gridPoints = clearMap(gridPoints, map); gridPoints = await plotUnstructuredGrid(content.point, map, 'black');
+    obj.orthoCheckbox.checked = false; obj.orthoCheckbox.dispatchEvent(new Event('change'));
+    obj.orthoCheckbox.checked = true; obj.orthoCheckbox.dispatchEvent(new Event('change'));
 }

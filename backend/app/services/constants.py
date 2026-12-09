@@ -8,6 +8,7 @@ CAL_LOG_FLUSH_SEC = 1.0         # solver output is buffered and written to the l
 CAL_LOG_PROGRESS_STEP = 5.0     # a solver progress line is written to the calibration log every 5 % per scenario
 LOG_TAIL_MAX_BYTES = 512 * 1024 # log tail route: at most this much new text per request (the page keeps only the end)
 LOG_LOAD_MAX_BYTES = 2 * 1024 * 1024  # 'Load log' button: only the last 2 MB of a log file
+PROJECT_THRESHOLD_FILE = "dashboard_thresholds.json"     # <project>/others/<file>: the project's own thresholds
 
 #  brute-force protection
 WINDOW = 15 * 60
@@ -96,6 +97,7 @@ VELOCITY_PAIRS = [
 ]
 PERIODS = {"1d": 1, "7d": 7, "30d": 30, "90d": 90, "all": None}
 SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2, "info": 3}
+DATUM_TOLERANCE = 2.0   # m: allowed distance between water level and shoreline bed level
 # Map HYD variables on the Dashboard (name in map file -> lable, unit, color bar)
 HYD_MAP_VARS = {
     "mesh2d_tem1": {"label": "Temperature", "unit": "°C", "palette": "thermal"},
@@ -117,6 +119,8 @@ SKIP_WAQ = {"station_name", "station_x", "station_y", "station_z", "nTimesDlwqBn
 HIS_TO_MAP = {"temperature": "mesh2d_tem1", "salinity": "mesh2d_sa1", "velocity_magnitude": 
     "mesh2d_ucmag", "waterlevel": "mesh2d_s1", "Contaminant": "mesh2d_Contaminant"}
 CACHE_TTL = 300  # seconds
+SOURCE_MIN_DEPTH, SOURCE_MAX_SNAP = 1.0, 200.0         # source point: min. cell depth (m), max. snap distance (m)
+GRID_MIN_DEPTH = 0.5                                   # min. node depth (m) when saving the grid; 0 = off
 
 # ----------------------------------------------------------------------------------------------
 # Observation quality control – raw data, before interpolation to the selected depths.
@@ -143,6 +147,10 @@ STALE_RESULTS = (
     "failed_cases.json", "optuna.csv", "optuna_importance.csv",
 )
 OUTPUT_DIR, FEATURES_FILE = "output", "features.json"
+INIT_TEMP_TOL = 0.1
+QC_SERIES_WINDOW = 7          # comparison: Hampel window = nearest profiles of one depth series
+
+
 
 # Data Download
 DATASET_POINT = "reanalysis-era5-single-levels-timeseries"
@@ -173,6 +181,11 @@ VARIABLES = {
 ELEV_SENSITIVE = {"t2m", "d2m", "skt", "sp"}
 ALIASES = {"fg10": ("i10fg",), "i10fg": ("fg10",)}
 NVE_THEMES = {"windSpeed10m1h": "Wind Speed_10m (m/s)", "windDirection10m1h": "Wind Direction_10m (°)"}
+NVE_WATER_TEMP, NVE_AIR_TEMP = "1003", "17"          # HydAPI parameters: water / air temperature
+WATER_TEMP_COL, AIR_TEMP_COL = "Water Temperature (°C)", "Air Temperature (°C)"
+WATER_TEMP_WINDOW_DAYS, WATER_TEMP_MAX_GAP_H = 5, 24  # air->water running mean (days); gaps in 1003 filled by interpolation (h)
+WATER_TEMP_MIN = 0.5    # °C: floor of the estimated stream temperature (melt water is slightly above 0 °C)
+
 
 # Flow
 VIEW_DIR, FORMAT, LAYER_SEP, M_PER_DEG = "viewer", 1, "__layer", 111_320.0
@@ -397,12 +410,9 @@ FILL_LIMIT = -998.0        # DELWAQ writes -999 for inactive cells (z-layers) �
 # Grid configuration
 SMALL_FLOW_EDGE_THRESHOLD = 0.15
 DFM_SMALL_LINK_THRESHOLD = 0.1      # D-Flow FM default (Removesmalllinkstrsh)
-ORTHO_LIMITS = (0.02, 0.05)          # Deltares guidance: < 0.02 inside the grid, up to ~0.05 near closed boundaries
-ORTHO_DEFAULT_TARGET = ORTHO_LIMITS[0]           # default limit for the inner grid
-ORTHO_DEFAULT_BOUNDARY = ORTHO_LIMITS[1]         # default limit for the band of cells along the boundary
 FILL_INT, FILL_DBL = -999, -999.0
-DEPTH_MISSING_HINT = ("Please interpolate the depth for the grid nodes first (Grid tab -> Interpolation), "
-    "save the grid and use it in this scenario. Otherwise the HYD simulation cannot be run correctly."
+DEPTH_MISSING_HINT = ("Please interpolate the depth for the grid nodes first (Grid tab -> Interpolation).\n"
+    "Save the grid and use it in this scenario.\nOtherwise the HYD simulation cannot be run correctly."
 )
 
 # YAML
@@ -563,6 +573,7 @@ FRIENDLY = {
 # Base layers (lake, catchment, rivers, bathymetry): missing file -> None / [] -> the dashboard hides the matching option.
 # Cached by (path, mtime) so files added / edited / deleted after the server has started are still picked up.
 # Context layers in <project>/others: "<base><ext>" (legacy, one per project) and "<base>__<label><ext>"
-# (one per Wflow scenario / uploaded depth file), e.g. catchment__brusdal.geojson, depth__survey_2024.csv
+# (one per Wflow scenario / uploaded depth file), e.g. catchment__brusdal.geojson, bathymetry__survey_2024.csv
 CONTEXT_LAYERS = { "lake": ("lake", ".geojson"), "catchment": ("catchment", ".geojson"),
-                   "river": ("river", ".geojson"), "bathymetry": ("depth", ".csv") }
+    "river": ("river", ".geojson"), "bathymetry": (("bathymetry", "depth"), ".csv") 
+}

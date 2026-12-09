@@ -20,6 +20,7 @@ import { initThresholdEditor } from "./thresholdEditor.js";
 import { initAccountMenu } from "./accountMenu.js";
 import { initStorageBanner } from "./storageBanner.js";
 import { initShareDialog, projectLabel } from "./shareDialog.js";
+import { resolveAccess, applyAccessUI, isToolLocked, readOnlyMessage } from "./accessControl.js";
 import { Dashboard, toast, initSidebarResize } from "./dashboardManager.js";
 
 const app = document.getElementById('app');
@@ -30,16 +31,19 @@ const VIEW_TITLES = {
     subtitle: 'Catchment, lake and fjord modelling - Hydrodynamics, water quality and water surface runoff'
 };
 
+let meReady = Promise.resolve(null);        // signed-in user (/auth/me), set in bindShell()
 let userName = null, prevSource = null, currentTimeZone = null, selectedTimeZone = null;
 let dashboard = null, currentView = 'overview';
 
 // boot
 hydrateIcons(document); renderToolNav(); bindShell(); await login();
 initWorkspace(); updateComponent();
+// Read-only account / project: lock the tools that change or run it (after login: the project may have been reset)
+meReady.then(async me => { await resolveAccess(me); applyAccessUI({ removeWidget, hasWidget }); });
 dashboard = new Dashboard({ getProject: () => getLastProject() });
 setView(initialView(), { replace: true });
 dashboard.init({ onExpandMap: () => setView(currentView === 'map' ? 'overview' : 'map') });
-showGitHubLastUpdate('Lam-V-Nguyen', 'Fjord-Platform', 'main');
+showGitHubLastUpdate('Lam-V-Nguyen', 'HydroAI-Platform', 'dev');
 
 
 // =====================================================================
@@ -209,13 +213,11 @@ function bindShell() {
             input.focus();
         }
     });
-    settings.addEventListener('click', (e) => e.stopPropagation());
-    bindTimezoneSearch();
-    initStorageBanner();
-    initAccountMenu({ toast, beforeOpen: () => settings.classList.remove('show') })
-        .then(me => initShareDialog({ toast, me, beforeOpen: () => settings.classList.remove('show') }));
+    settings.addEventListener('click', (e) => e.stopPropagation()); bindTimezoneSearch(); initStorageBanner();
+    meReady = initAccountMenu({ toast, beforeOpen: () => settings.classList.remove('show') });
+    meReady.then(me => initShareDialog({ toast, me, beforeOpen: () => settings.classList.remove('show') }));
     initThresholdEditor({
-        toast, beforeOpen: () => settings.classList.remove('show'),
+        toast, getProject: () => getLastProject(), beforeOpen: () => settings.classList.remove('show'),
         onSaved: () => dashboard?.refresh(true),          // recompute alerts / WQI with the new thresholds
     });
     document.getElementById('reset-layout').addEventListener('click', () => {
@@ -225,7 +227,10 @@ function bindShell() {
     });
     document.getElementById('reload-thresholds').addEventListener('click', async () => {
         try {
-            await fetch('/dashboard/thresholds', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reload: true }) });
+            await fetch('/dashboard/thresholds', { 
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, 
+                body: JSON.stringify({ projectName: getLastProject(), reload: true })
+            });
             settings.classList.remove('show'); toast('Thresholds reloaded'); dashboard?.refresh(true);
         } catch (e) { toast(`Error: ${e.message}`); }
     });
@@ -272,7 +277,7 @@ function removeWidget(widgetId) {
     const node = document.querySelector(`[gs-id="${widgetId}"]`);
     if (grid && node) {
         grid.removeWidget(node, true);
-        setTimeout(() => { grid.update(); saveWidget(); updateWorkspaceState(); }, 100);
+        setTimeout(() => { grid.compact(); saveWidget(); updateWorkspaceState(); }, 100);
     }
 }
 
@@ -293,6 +298,7 @@ function openTool(id) {
     const tool = getTool(id);
     if (!tool) return;
     if (tool.type === 'pdf') { pdfOpener(tool.url); return; }
+    if (isToolLocked(id)) { toast(readOnlyMessage()); return; }
     setView('workspace');
     if (hasWidget(id)) {
         const el = document.querySelector(`[gs-id="${id}"]`);
@@ -427,28 +433,40 @@ function getOffsetLabel(tzName) {
 // 7. GitHub last update
 // =====================
 async function showGitHubLastUpdate(username, repo, branch = 'main', duration = 30 * 60 * 1000) {
-    const url = `https://api.github.com/repos/${username}/${repo}/commits?sha=${branch}&per_page=1`;
-    const key = `${username}/${repo}/${branch}`;
+    const key = `${username}/${repo}/${branch}:v2`;
     const displayDiv = document.querySelector('.github-last-update');
     if (!displayDiv) return;
+    // Check local cache
     const cacheData = localStorage.getItem(key);
     if (cacheData) {
         try {
             const parsed = JSON.parse(cacheData);
-            if (Date.now() - parsed.timestamp < duration) { displayDiv.textContent = parsed.data; return; }
-        } catch (e) { /* ignore */ }
+            if (Date.now() - parsed.timestamp < duration) {
+                displayDiv.textContent = parsed.data; return;
+            }
+        } catch (e) { }
     }
     try {
-        const response = await fetch(url, { headers: { Accept: 'application/vnd.github+json' } });
-        if (!response.ok) throw new Error('GitHub API error');
+        // Request FastAPI instead of GitHub directly
+        const response = await fetch(
+            `/github/latest-commit?branch=${encodeURIComponent(branch)}`
+        );
+        if (!response.ok) { throw new Error(`API error: ${response.status}`); }
         const data = await response.json();
-        if (data.length > 0) {
-            const date = new Date(data[0].commit.committer.date);
-            const text = `Branch ${branch} · ${date.toLocaleDateString()} ${date.toLocaleTimeString()}`;
-            githubCache[key] = text; displayDiv.textContent = text;
-            localStorage.setItem(key, JSON.stringify({ data: text, timestamp: Date.now() }));
-        } else { displayDiv.textContent = 'Last update: unknown'; }
+        if (data.date) {
+            const date = new Date(data.date);
+            const text = `Branch ${branch} · ${
+                date.toLocaleDateString() } ${ date.toLocaleTimeString()
+            }`;
+            displayDiv.textContent = text;
+            // Save cache
+            localStorage.setItem(
+                key, JSON.stringify({ data: text, timestamp: Date.now() })
+            );
+        } else {
+            displayDiv.textContent = 'Last update: unknown';
+        }
     } catch (err) {
-        console.warn(err); displayDiv.textContent = `Branch ${branch}`;
+        console.warn('GitHub last update error:', err); displayDiv.textContent = `Branch ${branch}`;
     }
 }

@@ -133,6 +133,11 @@
         </header>
 
         <div class="views">
+          <!-- read-only account / project (accessControl.js): viewers are told to contact the developer to change their role -->
+          <div class="storage-banner readonly" id="readonly-banner" role="status" hidden>
+            <span data-icon="lock"></span><span class="text"></span>
+            <button class="storage-close" type="button" title="Hide for this session" aria-label="Hide">✕</button>
+          </div>
           <!-- OVERVIEW / MAP VIEW -->
           <section class="view" id="view-overview">
             <div class="overview" id="dash-overview">
@@ -292,7 +297,7 @@
           <section class="view" id="view-workspace">
             <div class="workspace-head">
               <div><h2>Workspace</h2>
-                <p>Modelling tools open as widgets. Drag by the header, resize from the edges.</p>
+                <p>Modelling tools open as widgets. Drag by the header, resize from the edges, click on title to change title name</p>
               </div>
               <div style="display:flex; gap:8px">
                 <button class="btn small" id="ws-close-all"><span data-icon="x"></span>Close all</button>
@@ -346,7 +351,7 @@
       </div>
       <div class="pop-section"><h4>Alert thresholds</h4>
         <button class="btn small" id="edit-thresholds"><span data-icon="sliders"></span>Edit thresholds…</button>
-        <div style="font-size:11px; color: var(--muted); margin-top:6px">View and overwrite dashboard_thresholds.json.</div>
+        <div style="font-size:11px; color: var(--muted); margin-top:6px">Saved for the current project only.</div>
       </div>
       <div class="pop-section"><h4>Maintenance</h4>
         <div style="display:flex; flex-direction:column; gap:6px">
@@ -389,15 +394,16 @@
     <div class="modal-backdrop" id="thresholds-modal">
       <div class="modal">
         <div class="modal-head">
-          <span data-icon="sliders"></span><h3>Alert thresholds</h3>
+          <span data-icon="sliders"></span><h3>Alert thresholds - <span id="thr-project"></span></h3>
           <button class="btn icon-only ghost" data-close-modal title="Close"><span data-icon="x"></span></button>
         </div>
         <div class="modal-body" id="thresholds-modal-body"></div>
         <div class="modal-foot">
-          <button class="btn small" id="thr-reload" title="Discard unsaved edits and read the file again">Reload from file</button>
+          <button class="btn small" id="thr-reload" title="Discard unsaved edits">Discard changes</button>
+          <button class="btn small" id="thr-reset" title="Delete this project's thresholds and use the defaults">Reset to defaults</button>
           <span style="flex:1"></span>
           <button class="btn small" data-close-modal>Cancel</button>
-          <button class="btn small primary" id="thr-save">Save (overwrite)</button>
+          <button class="btn small primary" id="thr-save">Save for this project</button>
         </div>
       </div>
     </div>

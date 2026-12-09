@@ -427,6 +427,7 @@ export class WflowLayer {
                 if (act === 'enter:threshold') return;           // already handled in onSet
                 if (act === 'open-flow') { ctx.openTool?.('flow-estimation'); return; }
                 if (act === 'apply' || act === 'enter:res' || act === 'rebuild') {
+                    if (info.can_rebuild === false) { ctx.toast('Read only: the viewer data of this project cannot be rebuilt'); return; }
                     const txt = readInput(el, 'res'), res = txt === '' ? 'auto' : Number(txt);
                     if (res !== 'auto' && !(res > 0)) { ctx.toast('Resolution must be a positive number (or empty = auto)'); return; }
                     reinit({ flowName: this.info.flow, res, rebuild: act === 'rebuild' },
@@ -434,5 +435,9 @@ export class WflowLayer {
                 }
             },
         });
+        // Read-only users (viewer account, 'view' share, sample project): the shared cache cannot be changed
+        if (info.can_rebuild === false) {
+            el.querySelectorAll('[data-act="apply"],[data-act="rebuild"],[data-k="res"]').forEach(b => { b.disabled = true; b.title = 'Read only'; });
+        }
     }
 }

@@ -4,16 +4,16 @@ Dashboard weather
 REAL-TIME weather data for the Overview page (independent of the simulation results).
 
 Sources (all free):
-    frost      MET Norway Frost API – MEASUREMENTS at the nearest station, hourly, ~1 h delay.
-               Needs a free client ID (environment variable MET_ProstAPI_CLIENT_ID – already used by Data Download).
-    metno      MET Norway Locationforecast 2.0 – point FORECAST, hourly (first ~60 h), updated ~every hour.
+    frost      MET Norway Frost API - MEASUREMENTS at the nearest station, hourly, ~1 h delay.
+               Needs a free client ID (environment variable MET_ProstAPI_CLIENT_ID - already used by Data Download).
+    metno      MET Norway Locationforecast 2.0 - point FORECAST, hourly (first ~60 h), updated ~every hour.
                No key needed; requires an identifying User-Agent and coordinates with at most 4 decimals.
-    openmeteo  Open-Meteo – model (analysis + forecast), hourly, global, no key needed.
+    openmeteo  Open-Meteo - model (analysis + forecast), hourly, global, no key needed.
     SEVERAL sources can be selected at once (overlaid); default: frost + metno with a client ID, otherwise -> metno.
 
 Normalised variables: temperature (°C), precipitation (mm/h), pressure (hPa, reduced to sea level), humidity (%).
 Returned times: ISO UTC ('...Z'); the frontend converts them to the user's time zone.
-Unified precipitation convention: the value at hour t = precipitation of the PREVIOUS hour (t-1 -> t) – as in Frost & Open-Meteo;
+Unified precipitation convention: the value at hour t = precipitation of the PREVIOUS hour (t-1 -> t) - as in Frost & Open-Meteo;
 Locationforecast (next hour) is shifted by +1 h.
 In-memory cache per (source, location) with a source-specific lifetime -> frequent frontend refreshes
 do not call the external APIs excessively (MET Norway / Open-Meteo terms of use).
@@ -62,8 +62,7 @@ def available_sources() -> list[dict]:
     for key, s in constants.WEATHER_SOURCES.items():
         ok = key != "frost" or bool(frost_client_id())
         out.append({"key": key, "label": s["label"], "kind": s["kind"], "available": ok,
-            "note": "" if ok else "needs MET_ProstAPI_CLIENT_ID"}
-        )
+            "note": "" if ok else "needs MET_ProstAPI_CLIENT_ID"})
     return out
 
 def project_location(project_name: str) -> dict | None:
@@ -72,8 +71,7 @@ def project_location(project_name: str) -> dict | None:
     for src in ("hyd", "waq"):
         try:
             pts = [(s["lon"], s["lat"]) for s in pr.stations(src) if s.get("lat") is not None and s.get("lon") is not None]
-        except Exception:
-            pts = []
+        except Exception: pts = []
         if pts:
             lon, lat = np.mean(np.array(pts, float), axis=0)
             return {"lon": round(float(lon), 4), "lat": round(float(lat), 4), "basis": f"mean of {len(pts)} {src.upper()} stations"}
@@ -84,8 +82,7 @@ def project_location(project_name: str) -> dict | None:
             cy = np.array([np.nan if v is None else v for v in mesh["centroids"][1]], float)
             if np.isfinite(cx).any():
                 return {"lon": round(float(np.nanmean(cx)), 4), "lat": round(float(np.nanmean(cy)), 4), "basis": "model grid centre"}
-    except Exception:
-        pass
+    except Exception: pass
     return None
 
 def _empty_series() -> dict:
@@ -97,11 +94,9 @@ def _finish(series: dict, now: datetime, extra: dict) -> dict:
     for key, s in series.items():
         best = None
         for x, y in zip(s["x"], s["y"]):
-            if y is None:
-                continue
+            if y is None: continue
             t = _parse_time(x)
-            if t <= now + timedelta(minutes=5):
-                best = (x, y)
+            if t <= now + timedelta(minutes=5): best = (x, y)
         if best is None:               # forecast only -> first value
             best = next(((x, y) for x, y in zip(s["x"], s["y"]) if y is not None), None)
         current[key] = {"time": best[0], "value": best[1]} if best else {"time": None, "value": None}
@@ -117,15 +112,13 @@ def _distance_km(lat1, lon1, lat2, lon2):
 # MET Norway Frost (observations)
 def _fetch_frost(lat: float, lon: float, now: datetime) -> dict:
     cid = frost_client_id()
-    if not cid:
-        raise RuntimeError("MET_ProstAPI_CLIENT_ID is not set")
+    if not cid: raise RuntimeError("MET_ProstAPI_CLIENT_ID is not set")
     base = (os.getenv("MET_ProstAPI_URL") or constants.WEATHER_SOURCES["frost"]["url"]).rstrip("/")
     auth, headers = (cid, ""), {"User-Agent": constants.WEATHER_USER_AGENT}
     r = requests.get(f"{base}/sources/v0.jsonld", auth=auth, headers=headers, 
         timeout=constants.WEATHER_TIMEOUT, params={
         "types": "SensorSystem", "geometry": f"nearest(POINT({lon:.4f} {lat:.4f}))",
-        "nearestmaxcount": constants.WEATHER_STATION_COUNT, "validtime": "now"}
-    )
+        "nearestmaxcount": constants.WEATHER_STATION_COUNT, "validtime": "now"})
     r.raise_for_status(); stations = []
     for s in r.json().get("data", []):
         coords = (s.get("geometry") or {}).get("coordinates") or [None, None]
@@ -141,16 +134,12 @@ def _fetch_frost(lat: float, lon: float, now: datetime) -> dict:
     r = requests.get(f"{base}/observations/v0.jsonld", auth=auth, headers=headers, 
         timeout=constants.WEATHER_TIMEOUT, params={
         "sources": ",".join(s["id"] for s in stations), "referencetime": f"{start}/{_iso(now)}",
-        "elements": ",".join(constants.FROST_ELEMENTS.values()), "timeresolutions": "PT1H"}
-    )
+        "elements": ",".join(constants.FROST_ELEMENTS.values()), "timeresolutions": "PT1H"})
     if r.status_code in (404, 412):
         f = stations[0]
         raise RuntimeError(f"No recent hourly observations at the {len(stations)} nearest Frost stations "
-            f"(nearest: {f['name']}, {f['distance_km']} km)"
-        )
-    r.raise_for_status()
-    # {element: {station_id: {time: value}}}
-    raw: dict[str, dict[str, dict[str, float]]] = {}
+            f"(nearest: {f['name']}, {f['distance_km']} km)")
+    r.raise_for_status(); raw: dict[str, dict[str, dict[str, float]]] = {}
     for item in r.json().get("data", []):
         sid, t = item["sourceId"].split(":")[0], item["referenceTime"]
         for ob in item.get("observations", []):
@@ -170,8 +159,7 @@ def _fetch_frost(lat: float, lon: float, now: datetime) -> dict:
 # MET Norway Locationforecast (forecast)
 def _fetch_metno(lat: float, lon: float, now: datetime) -> dict:
     r = requests.get(os.getenv('MET_NO'), timeout=constants.WEATHER_TIMEOUT,
-        headers={"User-Agent": constants.WEATHER_USER_AGENT}, params={"lat": f"{lat:.4f}", "lon": f"{lon:.4f}"}
-    )
+        headers={"User-Agent": constants.WEATHER_USER_AGENT}, params={"lat": f"{lat:.4f}", "lon": f"{lon:.4f}"})
     r.raise_for_status(); ttl = None
     try:
         expires = parsedate_to_datetime(r.headers.get("Expires"))
@@ -185,8 +173,7 @@ def _fetch_metno(lat: float, lon: float, now: datetime) -> dict:
     for step in props.get("timeseries", []):
         t = _parse_time(step["time"])
         nxt = step["data"].get("next_1_hours")
-        if t > stop or nxt is None:          # hourly part only
-            continue
+        if t > stop or nxt is None: continue         # hourly part only
         d = step["data"]["instant"]["details"]; x = _iso(t)
         for key, val in (("temperature", d.get("air_temperature")),
             ("pressure", d.get("air_pressure_at_sea_level")),
@@ -207,12 +194,9 @@ def _fetch_openmeteo(lat: float, lon: float, now: datetime) -> dict:
     r.raise_for_status(); js = r.json(); h = js["hourly"]; times = [_parse_time(t) for t in h["time"]]
     point = {"lat": _num(js.get("latitude")), "lon": _num(js.get("longitude")), "elevation": _num(js.get("elevation"))}
     keep = [i for i, t in enumerate(times) 
-        if now - timedelta(hours=constants.WEATHER_PAST_HOURS) <= t <= now + timedelta(hours=constants.WEATHER_FORECAST_HOURS)
-    ]
+        if now - timedelta(hours=constants.WEATHER_PAST_HOURS) <= t <= now + timedelta(hours=constants.WEATHER_FORECAST_HOURS)]
     x = [_iso(times[i]) for i in keep]
-    mapping = {"temperature": "temperature_2m", "precipitation": "precipitation",
-        "pressure": "pressure_msl", "humidity": "relative_humidity_2m"
-    }
+    mapping = {"temperature": "temperature_2m", "precipitation": "precipitation", "pressure": "pressure_msl", "humidity": "relative_humidity_2m"}
     return {"series": {k: {"x": x, "y": [_num(h[v][i]) for i in keep]} for k, v in mapping.items()}, "point": point}
 
 FETCHERS = {"frost": _fetch_frost, "metno": _fetch_metno, "openmeteo": _fetch_openmeteo}
@@ -223,9 +207,7 @@ def default_sources() -> list[str]:
 
 def _source_meta(src: str) -> dict:
     s = constants.WEATHER_SOURCES[src]
-    return {"key": src, "label": s["label"], "kind": s["kind"], 
-        "resolution": s["resolution"], "license": s["license"], "url": s["url"]
-    }
+    return {"key": src, "label": s["label"], "kind": s["kind"], "resolution": s["resolution"], "license": s["license"], "url": s["url"]}
 
 def _fetch_cached(src: str, loc: dict, force: bool) -> dict:
     """One source: data from the cache (still valid) or an API call. Error -> {'status': 'error', 'message'}."""
@@ -284,14 +266,12 @@ def get_weather(project_name: str, sources: list[str] | None = None, force: bool
         if fb is not None and (frost is not None or not ok):
             reason = (frost["message"] if frost is not None and frost["status"] != "ok" else
                 f"No station observations of: {', '.join(missing)}" if missing else
-                " | ".join(r.get("message", "") for r in results.values() if r["status"] != "ok")
-            )
+                " | ".join(r.get("message", "") for r in results.values() if r["status"] != "ok"))
             fallback = {"from": "frost" if frost is not None else None, "to": fb, "reason": reason, "variables": missing or var_keys}
     if not shown:
         msg = " | ".join(f"{constants.WEATHER_SOURCES[k]['label']}: {r['message']}" for k, r in results.items())
-        return {"status": "error", "message": f"Weather data unavailable – {msg}",
-            "location": loc, "selected": selected, "results": results, **base
-        }
+        return {"status": "error", "message": f"Weather data unavailable - {msg}",
+            "location": loc, "selected": selected, "results": results, **base}
     # Current value: station measurements first, else the first model source with a value
     order, current = (["frost"] if "frost" in shown else []) + [s for s in shown if s != "frost"], {}
     for v in var_keys:
@@ -306,11 +286,9 @@ def get_weather(project_name: str, sources: list[str] | None = None, force: bool
         main = st.get("temperature") or next(iter(st.values()))
         others = {x["id"]: x for x in st.values() if x["id"] != main["id"]}
         site = {"kind": "station", **main, "others": list(others.values()),
-            "per_variable": {k: {"id": x["id"], "name": x["name"], "distance_km": x["distance_km"]} for k, x in st.items()}
-        }
+            "per_variable": {k: {"id": x["id"], "name": x["name"], "distance_km": x["distance_km"]} for k, x in st.items()}}
     else:
         src = primary; pt = results[src].get("point") or {"lat": loc["lat"], "lon": loc["lon"]}
         site = {"kind": "model", "source": src, "label": constants.WEATHER_SOURCES[src]["label"], **pt}
     return {"status": "ok", "location": loc, "selected": selected, "shown": order, "primary": primary,
-        "fallback": fallback, "current": current, "site": site, "results": results, **base
-    }
+        "fallback": fallback, "current": current, "site": site, "results": results, **base}

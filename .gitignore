@@ -226,7 +226,7 @@ __marimo__/
 # Folder
 /backend/softs
 /backend/projects
-/backend/src/lakes_database
+/backend/src/lakes_database.zip
 /test
 /Calibration
 # System data (user database, logs, development key) – never commit

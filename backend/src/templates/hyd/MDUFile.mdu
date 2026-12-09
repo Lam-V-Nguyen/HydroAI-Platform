@@ -138,7 +138,7 @@ Linkdriedmx                       = 0                                           
 Huweirregular                     = 0.                                          # For villemonte and Tabellenboek, regular hu below Huweirregular
 Chkdifd                           = 1.d-2                                       # Check diffusion terms if depth < chkdifd, only if jatransportautotimestepdiff==1
 Trsh_u1Lb                         = 0.                                          # 2D bedfriction in 3D below this threshold (m)
-Epshstem                          = 1.d-3                                       # Only compute heatflx + evap if depth > epshstem
+Epshstem                          = 1.d-1                                       # Only compute heatflx + evap if depth > epshstem
 Zwsbtol                           = 0.                                          # tolerance for zws(kb-1) at bed
 Teta0                             = 0.55                                        # Theta of time integration (0.5 < theta < 1)
 Jbasqbnddownwindhs                = 0                                           # Water depth scheme at discharge boundaries (0: original hu, 1: downwind hs)

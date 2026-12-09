@@ -2,7 +2,7 @@ import { setupTabs } from "./tabManager.js";
 import { initMap, pointPloter, selectStations } from "./visualizationMap.js";
 import { getDataFromTable, signalSender, jsonLoader, fillTable,
     formatDate, moveWindow, closeWindow, deleteTable, getUser, 
-    updateLog, addDataToTable, saveFileSmart
+    updateLog, addDataToTable, saveFileSmart, escapeHtml
 } from "./commonFunctions.js";
 import { L, getLastTimeZone } from "./constant.js";
 
@@ -940,8 +940,8 @@ async function addGISFileToList(container, filename, geojson, map) {
     item.dataset.gisId = id;
     item.innerHTML = `
         <input type="checkbox" id="chk_${id}" data-gis-id="${id}">
-        <label class="gis-file-name" for="chk_${id}" title="${filename}">
-            ${filename}
+        <label class="gis-file-name" for="chk_${id}" 
+            title="${escapeHtml(filename)}">${escapeHtml(filename)}
         </label>
         <span class="gis-file-remove" data-gis-id="${id}" title="Remove">×</span>
     `;

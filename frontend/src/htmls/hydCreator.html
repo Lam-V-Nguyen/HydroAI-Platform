@@ -59,7 +59,7 @@
                             <div class="tabpanel" data-panel="model-setting-1">
                                 <div class="grid">
                                     <!-- Location -->
-                                    <div class="tile" style="grid-column: span 5;"><h3>Location</h3>
+                                    <div class="tile" style="grid-column: span 4;"><h3>Location</h3>
                                         <div class="row">
                                             <div class="field-inline">
                                                 <label for="latitude">Avg. Lat (°):</label>
@@ -71,14 +71,14 @@
                                         </div>
                                     </div>
                                     <!-- Layer -->
-                                    <div class="tile" style="grid-column: span 3;"><h3>Layers</h3>
+                                    <div class="tile" style="grid-column: span 2;"><h3>Layers</h3>
                                         <div class="row">
                                             <label for="n-layer">Nr. Sigma Layers:</label>
                                             <input type="number" id="n-layer" placeholder="Number of layers" value=10 min=1>
                                         </div>
                                     </div>
                                     <!-- Unstructured grid -->
-                                    <div class="tile"><h3>Unstructured Grid</h3>
+                                    <div class="tile" style="grid-column: span 2;"><h3>Unstructured Grid</h3>
                                         <div class="row">
                                             <label for="grid-file">Click to Upload Grid:</label>
                                             <input type="text" id="grid-text" placeholder="Click to Upload Grid" readonly>
@@ -105,13 +105,13 @@
                                             <label>User Time Step:</label>
                                             <input type="text" id="user-date" value="0">
                                             <label for="user-date">days</label>
-                                            <input type="text" class="datetime-interval" id="user-time" value="00:06:00">
+                                            <input type="text" class="datetime-interval" id="user-time" value="00:10:00">
                                         </div>
                                         <div class="row-block">
                                             <label>Nodal Update Interval:</label>
                                             <input type="text" id="nodal-date" value="0">
                                             <label>days</label>
-                                            <input type="text" class="datetime-interval" id="nodal-time" value="00:06:00">
+                                            <input type="text" class="datetime-interval" id="nodal-time" value="00:10:00">
                                         </div>
                                     </div>
                                 </div>
@@ -286,6 +286,7 @@
                                                 <option value="3">Excess Temperature</option>
                                                 <option value="5" selected=true>Composite Model</option>
                                             </select>
+                                            <div class="process-note" id="process-note"></div>
                                         </div>                                    
                                     </div>
                                     <div class="tile"><h3>Initial Conditions</h3>
@@ -387,6 +388,7 @@
                                             </button>
                                             <button type="button" id="save-source-btn">Create/Update Source Data</button>
                                         </div>
+                                        <div class="process-note" id="source-process-note"></div>
                                         <table class="attributes-table" id="source-table">
                                             <thead><tr>
                                                 <th>Time</th><th>Discharge (m³/s)</th><th>Salinity (ppt)</th><th>Temperature (°C)</th>
@@ -420,6 +422,7 @@
                                                 <button type="button" id="save-meteo-btn">Create/Update Meteo Data</button>
                                             </div>
                                         </div>
+                                        <div class="process-note" id="meteo-process-note"></div>
                                         <table class="attributes-table" id="edit-meteo-table">
                                             <thead><tr>
                                                 <th>Time</th><th>Humidity (%)</th><th>Air Temperature (°C)</th><th>Cloud Coverage (%)</th>
@@ -612,17 +615,7 @@
     <script src="https://cdn.jsdelivr.net/npm/flatpickr@4.6.13/dist/flatpickr.min.js"></script>
     <script src="https://cdn.plot.ly/plotly-2.26.1.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-    <script>
-        flatpickr(".datetime-interval", { 
-            noCalendar: true, enableSeconds: true, time_24hr: true,
-            enableTime: true, dateFormat: "H:i:S", 
-            defaultHour: 0, defaultMinute: 0, defaultSecond: 0
-        });
-        flatpickr(".datetime", {
-            enableTime: true, enableSeconds: true, time_24hr: true, dateFormat: "Y-m-d H:i:S", 
-            defaultHour: 0, defaultMinute: 0, defaultSecond: 0
-        });
-    </script>
+    <script src="/src_frontend/services/datePickers.js"></script>
     <script type="module" src="/src_frontend/services/hydManager.js"></script>
 </body>
 </html>

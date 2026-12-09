@@ -149,3 +149,11 @@ ul li { margin-top: 15px; }
 }
 .field-inline label, .field-inline button { flex-shrink: 0; }
 .field-inline input { flex: 1 1 0; min-width: 0; }
+
+/* Processes: notes and inputs / columns that D-Flow FM does not use with the current switches */
+.process-note { font-size: 12px; opacity: .8; margin: 4px 0; white-space: pre-line; }
+.process-note:empty { display: none; }
+.process-note.warn { color: #d08a00; opacity: 1; }
+#initial-salinity:disabled, #initial-temperature:disabled { opacity: .45; cursor: not-allowed; }
+#source-table.col3-unused th:nth-child(3), #source-table.col3-unused td:nth-child(3),
+#source-table.col4-unused th:nth-child(4), #source-table.col4-unused td:nth-child(4) { opacity: .35; }

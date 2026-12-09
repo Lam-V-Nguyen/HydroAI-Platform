@@ -139,10 +139,8 @@ def hydTimeInfo(hyd_path: str) -> dict:
             parts = line.split()
             if len(parts) < 2 or parts[0] not in keys: continue
             value = parts[1].strip("'")
-            if parts[0] == 'conversion-timestep':
-                info['conv_step'] = ddhhmmss_to_seconds(value)
-            else:
-                info[keys[parts[0]]] = datetime.strptime(value, '%Y%m%d%H%M%S').replace(tzinfo=timezone.utc)
+            if parts[0] == 'conversion-timestep': info['conv_step'] = ddhhmmss_to_seconds(value)
+            else: info[keys[parts[0]]] = datetime.strptime(value, '%Y%m%d%H%M%S').replace(tzinfo=timezone.utc)
     missing = [k for k in keys.values() if k not in info]
     if missing: raise ValueError(f"Missing in .hyd file: {missing}")
     return info
@@ -150,52 +148,60 @@ def hydTimeInfo(hyd_path: str) -> dict:
 def simWindowChecker(parameters: dict, noq: int) -> tuple:
     info = hydTimeInfo(parameters['hyd_path'])
     conv = info['conv_step']
-    first, last = hydDataWindow(
-        parameters['vol_path'], parameters['flow_path'], int(parameters['n_segments']), noq, info['ref_time']
-    )
+    first, last = hydDataWindow(parameters['vol_path'], parameters['flow_path'], int(parameters['n_segments']), noq, info['ref_time'])
     dt_calc = ddhhmmss_to_seconds(parameters['t_calc']) if parameters.get('t_calc') else conv
     dt_out = ddhhmmss_to_seconds(parameters['t_output'])
-    if dt_calc <= 0 or dt_out <= 0:
-        raise ValueError("Timesteps must be positive.")
+    if dt_calc <= 0 or dt_out <= 0: raise ValueError("Timesteps must be positive.")
     if dt_calc > conv or conv % dt_calc != 0:
         raise ValueError(f"Integration timestep ({dt_calc}s) must be <= and divide the hydrodynamic coupling interval ({conv}s).")
-    if dt_out % dt_calc != 0:
-        raise ValueError(f"Output timestep ({dt_out}s) must be a multiple of the integration timestep ({dt_calc}s).")
+    if dt_out % dt_calc != 0: raise ValueError(f"Output timestep ({dt_out}s) must be a multiple of the integration timestep ({dt_calc}s).")
     t_start, t_stop, msgs = parameters['t_start'], parameters['t_stop'], []
     if t_start < first or t_start >= last:
         raise ValueError(f"WAQ start {t_start:%Y-%m-%d %H:%M} UTC is outside the hydrodynamic data "
-            f"({first:%Y-%m-%d %H:%M} – {last:%Y-%m-%d %H:%M} UTC)."
-        )
+            f"({first:%Y-%m-%d %H:%M} – {last:%Y-%m-%d %H:%M} UTC).")
     safe_stop = last - timedelta(seconds=conv)
     target = min(t_stop, safe_stop)
     n_steps = int((target - t_start).total_seconds() // dt_calc)
-    if n_steps < 1:
-        raise ValueError("WAQ simulation window is too short after aligning to the hydrodynamic data.")
+    if n_steps < 1: raise ValueError("WAQ simulation window is too short after aligning to the hydrodynamic data.")
     new_stop = t_start + timedelta(seconds=n_steps * dt_calc)
     if new_stop != t_stop:
         msgs.append(f"Stop time adjusted from {t_stop:%Y-%m-%d %H:%M} to {new_stop:%Y-%m-%d %H:%M} UTC "
-            f"(last hydrodynamic record: {last:%Y-%m-%d %H:%M} UTC)."
-        )
+            f"(last hydrodynamic record: {last:%Y-%m-%d %H:%M} UTC).")
     return t_start, new_stop, dt_calc, dt_out, ' '.join(msgs)
 
 def poiInspector(ptr_path: str, n_vertical: int) -> dict:
     raw = np.fromfile(ptr_path, dtype=np.int32)
-    if raw.size % 4 != 0:
-        raise ValueError(f"Unexpected .poi size: {raw.size} ints (not divisible by 4)")
-    poi = raw.reshape(-1, 4)
-    noq = poi.shape[0]
-    min_ptr = int(poi[:, :2].min())
+    if raw.size % 4 != 0: raise ValueError(f"Unexpected .poi size: {raw.size} ints (not divisible by 4)")
+    poi = raw.reshape(-1, 4); noq = poi.shape[0]; min_ptr = int(poi[:, :2].min())
     return {'noq': noq, 'exchange_x': noq - int(n_vertical), 'n_boundaries': -min_ptr if min_ptr < 0 else 0}
+
+# HYD output each WAQ model reads (Temp / Salinity as segment functions). D-Flow FM writes these files only when
+# Temperature > 0 / Salinity = 1 in the MDU of the HYD scenario.
+WAQ_HYD_REQUIREMENTS = {'simple-oxygen': [('tem_path', 'temperature', 'Temperature > 0')],
+    'oxygen-bod-water': [('sal_path', 'salinity', 'Salinity = 1'), ('tem_path', 'temperature', 'Temperature > 0')],
+    'coliform': [('tem_path', 'temperature', 'Temperature > 0')]}
+
+def missing_hyd_inputs(parameters: dict, key: str) -> str:
+    """Message for the HYD outputs the WAQ model needs but the HYD scenario did not write ('' when all exist)."""
+    missing = []
+    for path_key, name, switch in WAQ_HYD_REQUIREMENTS.get(key, []):
+        path = str(parameters.get(path_key) or '')
+        if not path or os.path.basename(path).strip("'").lower() in ('', 'none') or not os.path.isfile(path):
+            missing.append(f"- {name} ({os.path.basename(path) or 'no file'}): run the HYD scenario with {switch}")
+    if not missing: return ''
+    return ("The HYD scenario has no output that this WAQ model needs:\n" + "\n".join(missing) +
+        "\n(Tab HYD > Other Parameters > Processes, then run the HYD simulation again.)")
 
 def wqPreparation(parameters:dict, key:str, output_folder:str, includes_folder:str) -> tuple[str | None, str]:
     try:
+        missing = missing_hyd_inputs(parameters, key)
+        if missing: return None, missing
         sample_path = os.path.normpath(os.path.join(SOURCE_BACKEND, 'templates', 'waq'))
         params_INP, params_INC = {}, {}
         model_type: dict[str, Any] = {"model_type": key}
         grid_path = os.path.normpath(os.path.join(os.path.dirname(parameters['hyd_path']), 'FlowFM_waqgeom.nc'))
         data = xr.open_dataset(grid_path, chunks={'time': 1}, decode_times=False)
-        grid = functions.unstructuredGridCreator(data)
-        data.close()
+        grid = functions.unstructuredGridCreator(data); data.close()
         poi_info = poiInspector(parameters['ptr_path'], parameters['exchange_z'])
         params_INC['t0'], params_INC['t0_scu'] = '1970.01.01 00:00:00', 1
         params_INC['B2_numsettings'] = f'{parameters["scheme"]}.70 ; integration option\n; detailed balance options'
@@ -221,8 +227,7 @@ def wqPreparation(parameters:dict, key:str, output_folder:str, includes_folder:s
         params_INC['B2_outputtimers'] = [';  output control (see DELWAQ-manual)', ';  yyyy/mm/dd-hh:mm:ss  yyyy/mm/dd-hh:mm:ss  dddhhmmss',
             f'{start_utc} {stop_utc} {out_str} ;  start, stop and step for balance output',
             f'{start_utc} {stop_utc} {out_str} ;  start, stop and step for map output',
-            f'{start_utc} {stop_utc} {out_str} ;  start, stop and step for his output'
-        ]
+            f'{start_utc} {stop_utc} {out_str} ;  start, stop and step for his output']
         # Prepare for the config file B3_ugrid
         ugrid_path = os.path.normpath(os.path.join(os.path.dirname(parameters['hyd_path']), 'FlowFM_waqgeom.nc'))
         temp_ugrid = ugrid_path.replace(os.sep, "/")
@@ -290,8 +295,7 @@ def wqPreparation(parameters:dict, key:str, output_folder:str, includes_folder:s
             "CONSTANTS 'DRY_THRESH' DATA 0.001 ; Dry cell threshold",
             f"CONSTANTS 'maxiter' DATA {int(parameters['maxiter'])} ; Maximum number of iterations",
             f"CONSTANTS 'tolerance' DATA {parameters['tolerance']} ; Convergence tolerance",
-            "CONSTANTS 'iteration report' DATA 0 ; Write iteration report (when 1) or not (when 0)"
-        ]
+            "CONSTANTS 'iteration report' DATA 0 ; Write iteration report (when 1) or not (when 0)"]
         # Prepare for the config file B8_initials
         params_INC['B8_initials'], init_dict = ["MASS/M2", "INITIALS"], {}
         for item in parameters['initial_set']:
@@ -409,7 +413,7 @@ def wqPreparation(parameters:dict, key:str, output_folder:str, includes_folder:s
                 params_INC['B1_sublist'] = f.read()
             # Prepare for the config file B7_processes
             params_INC['B7_processes'], processes = [], ['Compos', 'Sed_IM1', 'S12TraIM1', 'S1_Comp', 'Sed_Cd', 'S12TraCd', 'CalTau', 'DynDepth',
-                                                         'Res_DM', 'PartWK_Cd', 'PartS1_Cd', 'Veloc', 'Chezy', 'TotDepth']
+                'Res_DM', 'PartWK_Cd', 'PartS1_Cd', 'Veloc', 'Chezy', 'TotDepth']
             for item in processes:
                 params_INC['B7_processes'].append(f"CONSTANTS 'ACTIVE_{item}' DATA 0")
             # Prepare for the config file B7_constants
@@ -439,14 +443,14 @@ def wqPreparation(parameters:dict, key:str, output_folder:str, includes_folder:s
             params_INC['B7_constants'], constants = [], ['UMAX', 'ALFA', 'IOPT', 'PIOPT', 'ACA', 'KLOSS', 'KMIN', 'KNIT', 'KDEN',
                 'KP', 'KN', 'EPS0', 'EPSALG', 'THGA', 'THMIN', 'THNIT', 'THDEN', 'VSO', 'ANC', 'APC', 'ISOM', 'L', 'T', 'NFLUX', 'PFLUX']
             values = ['1', '0.02', '40', '1', '30', '0.1', '0.1', '0.2', '0.05', '0.005', '0.01', '2', '0.016', '1.04', '1.04', '1.06', '1.06',
-                      '1', '0.176', '0.024', '100', '12', '20', '0', '0']
+                '1', '0.176', '0.024', '100', '12', '20', '0', '0']
             for i in range(len(constants)):
                 params_INC['B7_constants'].append(f"CONSTANTS '{constants[i]}' DATA {values[i]}")
             # Prepare for the config file B7_segfunctions
             params_INC['B7_segfunctions'] = ''
             # Prepare for the config file B9
             pr = ['Z', 'Q', 'As', 'dt', 'dx', 'V', 'Wf', 'Wd', 'FT', 'FN', 'IOMAX', 'CHLA', 'ETOT', 'H1', 'fl2', 'f', 'ALFA1', 'GA',
-                  'KMINT', 'KNITT', 'KDENT', 'KJN', 'NTOT', 'PTOT']
+                'KMINT', 'KNITT', 'KDENT', 'KJN', 'NTOT', 'PTOT']
             temp = ["2 ; perform default output and extra parameters listed below", f"{len(pr)} ; number of parameters listed"]
             params_INC['B9_Hisvar'], params_INC['B9_Mapvar'] = temp.copy(), temp.copy()
             for item in pr:
@@ -482,7 +486,7 @@ def wqPreparation(parameters:dict, key:str, output_folder:str, includes_folder:s
                 params_INC['B1_sublist'] = f.read()
             # Prepare for the config file B7_processes
             params_INC['B7_processes'], processes = [], ['Compos', 'Sed_IM1', 'S12TraIM1', 'S1_Comp', 'Sed_IM2',
-                    'S12TraIM2', 'Sed_IM3', 'S12TraIM3', 'CalTau', 'DynDepth', 'Res_DM', 'Veloc', 'Chezy', 'TotDepth']
+                'S12TraIM2', 'Sed_IM3', 'S12TraIM3', 'CalTau', 'DynDepth', 'Res_DM', 'Veloc', 'Chezy', 'TotDepth']
             for item in processes:
                 params_INC['B7_processes'].append(f"CONSTANTS 'ACTIVE_{item}' DATA 0")
             # Prepare for the config file B7_constants
@@ -504,8 +508,7 @@ def wqPreparation(parameters:dict, key:str, output_folder:str, includes_folder:s
             with open(b1_path, 'r', encoding=functions.encoding_detect(b1_path)) as f:
                 params_INC['B1_sublist'] = f.read()
             # Prepare for the config file B7_processes
-            params_INC['B7_processes'], processes = [], [
-                'Emersion', 'ResTim', 'HDisperVel', 'HDisperAdd', 'Evap_Conti',
+            params_INC['B7_processes'], processes = [], ['Emersion', 'ResTim', 'HDisperVel', 'HDisperAdd', 'Evap_Conti',
                 'Age1', 'Decay1', 'Temperatur', 'MakOOC', 'Compos', 'Res_Buffer', 'S12TraIM1', 'Sed_IM1', 'AtmDep_IM1',
                 'Dfwast_IM1', 'Secchi', 'Dredge', 'IM_Floceq', 'TraSe2_IM1', 'MakOOCS1', 'S1_Comp', 'S2_Comp', 'Sed_Cd',
                 'S12TraCd', 'AtmDep_Cd', 'Dfwast_Cd', 'Sed_Cr', 'S12TraCr', 'AtmDep_Cr', 'Dfwast_Cr', 'Sed_Cu', 'S12TraCu',
@@ -513,8 +516,7 @@ def wqPreparation(parameters:dict, key:str, output_folder:str, includes_folder:s
                 'Dfwast_Pb', 'Sed_Zn', 'S12TraZn', 'AtmDep_Zn', 'Dfwast_Zn', 'DynDepth', 'TotDepth', 'Meteo', 'CalTau',
                 'S12TraIM2', 'S12TraIM3', 'Res_DM', 'Extinc_VLG', 'PartWK_Cd', 'PartS1_Cd', 'PartWK_Cr', 'PartS1_Cr',
                 'PartWK_Cu', 'PartS1_Cu', 'PartWK_Ni', 'PartS1_Ni', 'PartWK_Pb', 'PartS1_Pb', 'PartWK_Zn', 'PartS1_Zn',
-                'Veloc', 'Chezy', 'PROPSING', 'PROPTAGG', 'HTRAGG', 'SEDTYRE', 'SEDTAGG', 'SUMTRWP'
-                ]
+                'Veloc', 'Chezy', 'PROPSING', 'PROPTAGG', 'HTRAGG', 'SEDTYRE', 'SEDTAGG', 'SUMTRWP']
             for item in processes:
                 params_INC['B7_processes'].append(f"CONSTANTS 'ACTIVE_{item}' DATA 0")
             # Prepare for the config file B7_constants

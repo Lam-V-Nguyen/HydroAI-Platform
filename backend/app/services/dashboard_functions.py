@@ -15,7 +15,7 @@ The Flow model / data download / calibration parts are NOT here - they are shown
 their own tools (Workspace) and can be added as separate dashboard modules later.
 """
 from __future__ import annotations
-import glob, json, math, os, traceback, shutil
+import glob, json, math, os, traceback, threading
 from datetime import datetime
 from pyproj import Transformer
 from functools import lru_cache
@@ -27,6 +27,7 @@ from services import constants
 SAMPLE_DIR = os.path.normpath(os.path.join(SOURCE_BACKEND, "samples"))
 FLOW_SAMPLE_DIR = os.path.normpath(os.path.join(SOURCE_BACKEND, "flow_samples"))
 THRESHOLD_PATH = os.path.normpath(os.path.join(SOURCE_BACKEND, "dashboard_thresholds.json"))
+_THRESHOLD_LOCK = threading.Lock()
 
 # Helpers
 def _layer_values(da, source, layer):
@@ -53,19 +54,38 @@ def _mtime(path: str) -> str | None:
     try: return datetime.fromtimestamp(os.path.getmtime(path)).strftime("%Y-%m-%dT%H:%M:%S")
     except Exception: return None
 
-@lru_cache(maxsize=1)
-def load_thresholds() -> dict:
-    try:
-        with open(THRESHOLD_PATH, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return {"substances": data.get("substances", {}), "physics": data.get("physics", {})}
+def project_threshold_path(project_name: str) -> str:
+    return os.path.join(project_dir(project_name), "others", constants.PROJECT_THRESHOLD_FILE)
+
+def _mtime_ns(path: str) -> int | None:
+    try: return os.stat(path).st_mtime_ns
+    except OSError: return None
+
+@lru_cache(maxsize=64)
+def _read_thresholds(path: str, mtime_ns: int | None) -> dict:     # mtime in the key: an edited file is read again
+    with open(path, "r", encoding="utf-8") as f: data = json.load(f)
+    return {"substances": data.get("substances", {}), "physics": data.get("physics", {})}
+
+def load_thresholds(project_name: str | None = None) -> dict:
+    """The project's thresholds (<project>/others/dashboard_thresholds.json) or, when it has none, the defaults.
+    'source' = 'project' | 'default'."""
+    if project_name:
+        path = project_threshold_path(project_name); m = _mtime_ns(path)
+        if m is not None:
+            try: return {**_read_thresholds(path, m), "source": "project"}
+            except Exception: traceback.print_exc()          # broken file -> fall back to the defaults
+    try: return {**_read_thresholds(THRESHOLD_PATH, _mtime_ns(THRESHOLD_PATH)), "source": "default"}
     except Exception:
         traceback.print_exc()
-        return {"substances": {}, "physics": {}}
+        return {"substances": {}, "physics": {}, "source": "default"}
 
-def reload_thresholds() -> dict:
-    load_thresholds.cache_clear()
-    return load_thresholds()
+def thresholds_version(project_name: str) -> str:
+    """Part of the summary cache key: saving / resetting a project's thresholds gives new checks and alerts."""
+    return f"{_mtime_ns(project_threshold_path(project_name))}-{_mtime_ns(THRESHOLD_PATH)}"
+
+def reload_thresholds(project_name: str | None = None) -> dict:
+    _read_thresholds.cache_clear()
+    return load_thresholds(project_name)
 
 def validate_thresholds(data: dict) -> tuple[dict, list[str]]:
     """Validate & normalise {'substances': {...}, 'physics': {...}} before writing the file."""
@@ -92,21 +112,24 @@ def validate_thresholds(data: dict) -> tuple[dict, list[str]]:
     if missing: errors.append(f"physics: missing {', '.join(sorted(missing))}")
     return clean, errors
 
-def save_thresholds(data: dict) -> dict:
-    """Overwrite dashboard_thresholds.json (keeps '_comment', .bak backup) and reload. ValueError if the data is invalid."""
+def save_thresholds(project_name: str, data: dict) -> dict:
+    """Save the thresholds of ONE project (<project>/others/dashboard_thresholds.json). ValueError if the data is invalid."""
     clean, errors = validate_thresholds(data)
     if errors: raise ValueError("; ".join(errors))
-    comment = None
-    if os.path.exists(THRESHOLD_PATH):
-        try:
-            with open(THRESHOLD_PATH, "r", encoding="utf-8") as f: comment = json.load(f).get("_comment")
-        except Exception: pass
-        shutil.copy2(THRESHOLD_PATH, THRESHOLD_PATH + ".bak")
-    out = ({"_comment": comment} if comment else {}) | clean
-    tmp = THRESHOLD_PATH + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f: json.dump(out, f, ensure_ascii=False, indent=4)
-    os.replace(tmp, THRESHOLD_PATH)     # atomic write: never leaves a half-written file
-    return reload_thresholds()
+    path = project_threshold_path(project_name)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with _THRESHOLD_LOCK:
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f: json.dump(clean, f, ensure_ascii=False, indent=4)
+        os.replace(tmp, path)           # atomic write: never leaves a half-written file
+    return load_thresholds(project_name)
+
+def reset_thresholds(project_name: str) -> dict:
+    """Delete the project's own thresholds -> the project uses the defaults again."""
+    path = project_threshold_path(project_name)
+    with _THRESHOLD_LOCK:
+        if os.path.exists(path): os.remove(path)
+    return load_thresholds(project_name)
 
 def classify(value, rule: dict) -> str:
     if value is None or rule is None: return "info"
@@ -118,8 +141,8 @@ def classify(value, rule: dict) -> str:
     if value > rule["medium"]: return "medium"
     return "low"
 
-def find_rule(name: str) -> dict | None:
-    subs = load_thresholds()["substances"]
+def find_rule(name: str, subs: dict | None = None) -> dict | None:
+    if subs is None: subs = load_thresholds()["substances"]
     key = name.replace("mesh2d_2d_", "").replace("mesh2d_", "")
     if key in subs: return subs[key]
     low = key.lower()
@@ -189,15 +212,13 @@ def project_inventory(project_name: str) -> dict:
         {"key": "calibration", "label": "Calibration", "done": calibration_checked, "tool": "calibration"},
         {"key": "waq", "label": "WAQ run", "done": len(waq_his) > 0, "tool": "run-waq"},
     ]
-    return {
-        "exists": os.path.isdir(pdir),
+    return {"exists": os.path.isdir(pdir),
         "hyd_results": len(hyd_his), "waq_results": len(waq_his),
         "waq_scenarios": len(waq_scen), "gis_layers": gis_layers,
         "flow_projects": flows, "input_files": n_inputs, "grids": len(grid_files),
         "pipeline": pipeline,
         "pipeline_progress": round(100 * sum(p["done"] for p in pipeline) / len(pipeline)),
-        "last_result": max(stamps) if stamps else None,
-    }
+        "last_result": max(stamps) if stamps else None}
 
 # Simulation summary
 def _his_window(pr: ProjectResults, source: str, name: str, start, end):
@@ -272,7 +293,7 @@ def hyd_stats(pr: ProjectResults, start, end) -> dict:
         if s is not None: out["surface_salinity"] = _round(np.nanmean(s[-1]), 3)
     return out
 
-def waq_checks(pr: ProjectResults, start, end) -> list[dict]:
+def waq_checks(pr: ProjectResults, start, end, thresholds: dict | None = None) -> list[dict]:
     """Each substance has threshold: the worst value in the slide window, station, time, % above threshold"""
     ds = pr.ds("waq_his")
     if ds is None: return []
@@ -280,10 +301,10 @@ def waq_checks(pr: ProjectResults, start, end) -> list[dict]:
     if "station_name" in ds.variables:
         decoded = _decode(ds["station_name"].values)
         if decoded is not None: names = list(decoded)
-    checks = []
+    subs, checks = (thresholds or load_thresholds())["substances"], []
     for var in ds.data_vars:
         var_name = str(var)
-        rule = find_rule(var_name)
+        rule = find_rule(var_name, subs)
         if rule is None: continue
         da, tt = _his_window(pr, "waq", var_name, start, end)
         if da is None or tt is None: continue
@@ -304,19 +325,17 @@ def waq_checks(pr: ProjectResults, start, end) -> list[dict]:
         last_worst = _round(np.nanmin(last) if below else np.nanmax(last), 4)
         pct = _round(100 * np.nanmean(np.any(exceed, axis=1)), 1)
         location = names[si] if 0 <= si < len(names) else f"Station {si + 1}"
-        checks.append({
-            "source": "waq", "key": var_name, "label": rule["label"], "unit": rule["unit"],
+        checks.append({"source": "waq", "key": var_name, "label": rule["label"], "unit": rule["unit"],
             "category": rule.get("category", "Water quality"), "value": worst,
             "current": last_worst, "location": location, "time": _iso(tt[ti]), 
             "severity": classify(worst, rule), "exceed_pct": pct,
             "ratio": limit_ratio(worst, rule), "scenario": pr.waq_name,
             "threshold": {"medium": rule["medium"], "high": rule["high"], "direction": rule.get("direction", "above")},
-            "detail": f"Exceeds medium limit {_round(100 * np.nanmean(np.any(exceed, axis=1)), 1)}% of the time",
-        })
+            "detail": f"Exceeds medium limit {_round(100 * np.nanmean(np.any(exceed, axis=1)), 1)}% of the time"})
     return checks
 
-def physics_checks(stats: dict) -> list[dict]:
-    phys, out = load_thresholds()["physics"], []
+def physics_checks(stats: dict, thresholds: dict | None = None) -> list[dict]:
+    phys, out = (thresholds or load_thresholds())["physics"], []
     t = stats.get("max_surface_temperature")
     if t is not None and "surface_temperature" in phys:
         rule = phys["surface_temperature"]
@@ -324,16 +343,14 @@ def physics_checks(stats: dict) -> list[dict]:
             "category": rule["category"], "value": t, "current": stats.get("surface_temperature"),
             "location": "Lake surface", "time": stats.get("temperature_time"),
             "severity": classify(t, rule), "ratio": limit_ratio(t, rule), 
-            "threshold": {"medium": rule["medium"], "high": rule["high"], "direction": "above"}}
-        )
+            "threshold": {"medium": rule["medium"], "high": rule["high"], "direction": "above"}})
     v = stats.get("max_velocity")
     if v is not None and "current_speed" in phys:
         rule = phys["current_speed"]
         out.append({"source": "hyd", "key": "current_speed", "label": rule["label"], "unit": rule["unit"],
             "category": rule["category"], "value": v, "location": stats.get("max_velocity_station", "Lake"),
             "time": stats.get("temperature_time"), "severity": classify(v, rule), "ratio": limit_ratio(v, rule), 
-            "threshold": {"medium": rule["medium"], "high": rule["high"], "direction": "above"}}
-        )
+            "threshold": {"medium": rule["medium"], "high": rule["high"], "direction": "above"}})
     return out
 
 def quality_status(checks: list[dict]) -> dict:
@@ -354,8 +371,7 @@ def quality_status(checks: list[dict]) -> dict:
     return {"total": total, "ok": ok, "pct": round(100 * ok / total), "high": high, "medium": medium,
         "label": "Poor" if high else "Fair" if medium else "Good",
         "severity": "high" if high else "medium" if medium else "low",
-        "summary": " · ".join(parts) if parts else "All within limits"
-    }
+        "summary": " · ".join(parts) if parts else "All within limits"}
 
 def _limit_flag(checks: list[dict], key: str) -> dict | None:
     """Physical thresholds attached to the matching KPI (Surface Temperature / Max Current Speed)."""
@@ -363,8 +379,7 @@ def _limit_flag(checks: list[dict], key: str) -> dict | None:
     if c is None: return None
     th = c["threshold"]
     return {"severity": c["severity"], "text": f"{c['label']}: {c['value']} {c['unit']} "
-        f"(medium ≥ {th['medium']}, high ≥ {th['high']} {c['unit']})"
-    }
+        f"(medium ≥ {th['medium']}, high ≥ {th['high']} {c['unit']})"}
 
 def risk_level(checks: list[dict]) -> dict:
     n_high = sum(c["severity"] == "high" for c in checks)
@@ -384,8 +399,7 @@ def _strat_hint(stats: dict) -> str:
     return (f"Surface: {f('surface_temperature')}°C - Bottom: {f('bottom_temperature')}°C{depth}. "
         f"Surface = uppermost wet layer, bottom = deepest wet layer at each HYD station "
         f"({stats.get('n_layers', '-')} model layers); mean over stations at the end of the period. "
-        "≥ 3°C stratified · 1 - 3°C weak layering · < 1°C well mixed."
-    )
+        "≥ 3°C stratified · 1 - 3°C weak layering · < 1°C well mixed.")
 
 def _strat_label(dt):
     if dt is None: return "—"
@@ -400,27 +414,24 @@ def summarize(project_name: str, end: str | None, period: str | None) -> dict:
     if not (pr.has_hyd or pr.has_waq):
         return {**base, "mode": "empty", "kpis": [], "checks": [], "contributions": [],
             "risk_distribution": {"high": 0, "medium": 0, "low": 0}, "gauges": {}, "quality": [],
-            "data_source": "No simulation results"
-        }
+            "data_source": "No simulation results"}
     times = pr.times("hyd") if pr.has_hyd else pr.times("waq")
     start, end_ts, days = resolve_window(times, end, period)
     stats = hyd_stats(pr, start, end_ts) if pr.has_hyd else {}
-    checks = waq_checks(pr, start, end_ts) + physics_checks(stats)
+    thresholds = load_thresholds(project_name)              # this project's thresholds (or the defaults)
+    checks = waq_checks(pr, start, end_ts, thresholds) + physics_checks(stats, thresholds)
     if not pr.has_waq:
         checks.append({"source": "model", "key": "no_waq", "label": "No WAQ results", "unit": "", 
             "category": "Model", "value": None, "location": "Project", "time": None, "severity": "info",
-            "detail": "Create and run a WAQ scenario to evaluate water-quality thresholds."
-        })
+            "detail": "Create and run a WAQ scenario to evaluate water-quality thresholds."})
     if info["waq"].get("synthetic"):
         checks.append({"source": "model", "key": "synthetic", "label": "Synthetic demo results", "unit": "",
             "category": "Model", "value": None, "location": "Project", "time": None, "severity": "info",
-            "detail": "Generated by backend/tools/make_demo_results.py - not a real simulation."
-        })
+            "detail": "Generated by backend/tools/make_demo_results.py - not a real simulation."})
     wq, risk = quality_status(checks), risk_level(checks)
     span = f"{days:g} d"
     def delta(a, b): return _round(a - b, 2) if (a is not None and b is not None) else None
-    kpis = [
-        {"key": "surface_temperature", "label": "Surface Temperature", "value": stats.get("surface_temperature"),
+    kpis = [{"key": "surface_temperature", "label": "Surface Temperature", "value": stats.get("surface_temperature"),
          "unit": "°C", "decimals": 1, "icon": "temperature", "delta": delta(stats.get("surface_temperature"), stats.get("surface_temperature_start")),
          "delta_unit": "°C", "delta_label": f"over {span}", "hint": "Mean of HYD stations, uppermost wet layer",
          "limit": _limit_flag(checks, "surface_temperature")},
@@ -438,30 +449,25 @@ def summarize(project_name: str, end: str | None, period: str | None) -> dict:
             + (f" · medium: {', '.join(wq['medium'])}" if wq["medium"] else "")) if wq["total"] else wq["summary"]},
         {"key": "risk", "label": "Risk Level (Overall)", "value": risk["level"], "unit": "",
          "status": f"{risk['high']} high · {risk['medium']} medium", "icon": "risk",
-         "severity": "high" if risk["level"] == "High" else "medium" if "Moderate" in risk["level"] else "low"},
-    ]
+         "severity": "high" if risk["level"] == "High" else "medium" if "Moderate" in risk["level"] else "low"}]
     quality = sorted([c for c in checks if c["source"] == "waq" and c.get("ratio") is not None],
-        key=lambda c: (constants.SEVERITY_ORDER[c["severity"]], -(c["ratio"] or 0))
-    )
+        key=lambda c: (constants.SEVERITY_ORDER[c["severity"]], -(c["ratio"] or 0)))
     critical = [c for c in quality if c["source"] == "waq"][:2]
     gauges = {"quality": wq,
         "stratification": {"value": stats.get("stratification"), "surface": stats.get("surface_temperature"),
             "bottom": stats.get("bottom_temperature"), "label": _strat_label(stats.get("stratification")), "hint": _strat_hint(stats)},
         "critical": [{"label": c["label"], "value": c["value"], "unit": c["unit"], "severity": c["severity"],
-            "location": c["location"], "key": c["key"]} for c in critical],
-    }
+            "location": c["location"], "key": c["key"]} for c in critical]}
     hyd_label = info["hyd"]["scenario"] or "-"
     waq_label = info["waq"]["scenario"] or "no WAQ"
-    return {
-        **base, "mode": "simulation",
+    return {**base, "mode": "simulation",
         "data_source": f"HYD {hyd_label} · WAQ: {waq_label}" + (" (synthetic)" if info["waq"].get("synthetic") else ""),
         "window": {"start": _iso(start), "end": _iso(end_ts), "days": days, "period": period or "7d"},
         "range": {"start": _iso(times[0]) if len(times) else None, "end": _iso(times[-1]) if len(times) else None},
         "kpis": kpis, "gauges": gauges, "stats": stats,
         "contributions": pr.source_discharge(start, end_ts) if pr.has_hyd else [], "quality": quality,
         "checks": sorted(checks, key=lambda c: (constants.SEVERITY_ORDER.get(c["severity"], 9), c["label"])),
-        "risk_distribution": {sev: sum(c["severity"] == sev for c in checks) for sev in ("high", "medium", "low")},
-    }
+        "risk_distribution": {sev: sum(c["severity"] == sev for c in checks) for sev in ("high", "medium", "low")}}
 
 def alerts_from_checks(checks: list[dict], limit: int = 20) -> list[dict]:
     alerts = []
@@ -471,8 +477,7 @@ def alerts_from_checks(checks: list[dict], limit: int = 20) -> list[dict]:
         alerts.append({
             "id": f"{c['source']}-{c['key']}-{c.get('location')}", "severity": c["severity"], "title": msg,
             "category": c["category"], "location": c.get("location"), "time": c.get("time"),
-            "detail": c.get("detail"), "scenario": c.get("scenario"), "key": c["key"], "source": c["source"],
-        })
+            "detail": c.get("detail"), "scenario": c.get("scenario"), "key": c["key"], "source": c["source"]})
     alerts.sort(key=lambda a: (constants.SEVERITY_ORDER[a["severity"]], -(pd.Timestamp(a["time"]).value if a["time"] else 0)))
     return alerts[:limit]
 
@@ -518,21 +523,23 @@ def _file_mtime(path: str) -> float | None:
 def context_files(out_dir: str, key: str) -> list[tuple[str, str]]:
     """[(file name, label)] of a context layer: the legacy '<base><ext>' (label 'default') and every
     '<base>__<label><ext>' in <project>/others, sorted by label."""
-    base, ext = constants.CONTEXT_LAYERS[key]
+    bases, ext = constants.CONTEXT_LAYERS[key]
+    if isinstance(bases, str): bases = (bases,)
     if not os.path.isdir(out_dir): return []
     found = []
     for f in os.listdir(out_dir):
         if not f.lower().endswith(ext): continue
         stem = f[:-len(ext)]
-        if stem == base: found.append((f, "default"))
-        elif stem.startswith(base + "__") and len(stem) > len(base) + 2: found.append((f, stem[len(base) + 2:]))
+        for base in bases:
+            if stem == base: found.append((f, "default")); break
+            if stem.startswith(base + "__") and len(stem) > len(base) + 2: found.append((f, stem[len(base) + 2:])); break
     return sorted(found, key=lambda x: (x[1] != "default", x[1].lower()))
 
 def context_signature(project_name: str) -> str:
     """Changes when a PROJECT base-layer file is added / edited / deleted (cache key for /dashboard/layers)."""
     out_dir = os.path.join(project_dir(project_name), "others")
     return ",".join(f"{f}:{_file_mtime(os.path.join(out_dir, f)) or 0}"
-                    for k in constants.CONTEXT_LAYERS for f, _ in context_files(out_dir, k))
+        for k in constants.CONTEXT_LAYERS for f, _ in context_files(out_dir, k))
 
 @lru_cache(maxsize=16)
 def _sample_geojson_cached(path: str, step: int, mtime: float) -> dict | None:   # mtime: file edited -> re-read
@@ -558,7 +565,6 @@ def _depth_points_cached(path: str, max_points: int, mtime: float) -> list[list[
         df = df[need].apply(pd.to_numeric, errors="coerce").dropna()       # only drop rows missing these 3 columns
         df.columns = ["Lat", "Lon", "Depth"]
         if len(df) > max_points: df = df.sample(max_points, random_state=7)
-        df["Depth"] = df["Depth"].abs()
         return df.round(5).values.tolist()
     except Exception:
         traceback.print_exc()

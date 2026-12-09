@@ -7,7 +7,7 @@
         <a class="map2D_dynamic {% if not configuration.hyd_wd_dynamic %}hidden{% endif %}" 
             data-info="wd_single_dynamic|Water Depth (m)|depth">• Water Depth</a>
         <a class="waq-function {% if not configuration.waq_map_conservative_decay %}hidden{% endif %}"
-            data-info="waq_map_conservative_selector|single">• {{ configuration.conservative_decay_name }}</a>
+            data-info="waq_map_conservative_selector|single">• {{ configuration.waq_map_conservative_decay_name }}</a>
         <a class="waq-function {% if not configuration.waq_map_suspended_sediment %}hidden{% endif %}"
             data-info="waq_map_suspended_sediment_selector|single">• {{ configuration.waq_map_suspended_sediment_name }}</a>
         <a class="waq-function {% if not configuration.waq_map_simple_oxygen %}hidden{% endif %}"
@@ -22,6 +22,8 @@
             data-info="waq_map_trace_metals_selector|single">• {{ configuration.waq_map_trace_metals_name }}</a>
         <a class="waq-function {% if not configuration.waq_map_coliform %}hidden{% endif %}"
             data-info="waq_map_coliform_selector|single">• {{ configuration.waq_map_coliform_name }}</a>
+        <a class="waq-function {% if not configuration.waq_map_other %}hidden{% endif %}"
+            data-info="waq_map_other_selector|single">• {{ configuration.waq_map_other_name }}</a>
     </div>
 </div>
 
@@ -68,7 +70,7 @@
                 </div>
             </a>
             <a class="waq-function {% if not configuration.waq_map_conservative_decay %}hidden{% endif %}"
-                data-info="waq_map_conservative_selector|multi">- {{ configuration.conservative_decay_name }}</a>
+                data-info="waq_map_conservative_selector|multi">- {{ configuration.waq_map_conservative_decay_name }}</a>
             <a class="waq-function {% if not configuration.waq_map_suspended_sediment %}hidden{% endif %}"
                 data-info="waq_map_suspended_sediment_selector|multi">- {{ configuration.waq_map_suspended_sediment_name }}</a>
             <a class="waq-function {% if not configuration.waq_map_simple_oxygen %}hidden{% endif %}"
@@ -83,6 +85,8 @@
                 data-info="waq_map_trace_metals_selector|multi">- {{ configuration.waq_map_trace_metals_name }}</a>
             <a class="waq-function {% if not configuration.waq_map_coliform %}hidden{% endif %}"
                 data-info="waq_map_coliform_selector|multi">- {{ configuration.waq_map_coliform_name }}</a>
+            <a class="waq-function {% if not configuration.waq_map_other %}hidden{% endif %}"
+                data-info="waq_map_other_selector|multi">- {{ configuration.waq_map_other_name }}</a>
         </div>
     </div>
 </div>

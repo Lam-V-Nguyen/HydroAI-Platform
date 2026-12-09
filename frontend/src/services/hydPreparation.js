@@ -21,7 +21,9 @@ const obj = {
     dischargeLogText: $('discharge-log-text'), dischargeLogContainer: $('discharge-log-container'),
     dischargeTable: $('discharge-table'), sourceLocation: $('hyd-source-picker-btn'), 
     sourceLat: $('hyd-source-lat'), sourceLon: $('hyd-source-lon'), colorBar: $('custom-colorbar'),
-    sourceInitTemp: $('hyd-source-temperature'), sourceInitSalinity: $('hyd-source-salinity'),
+    sourceWaterTemp: $('hyd-source-water-temp'), sourceInitSalinity: $('hyd-source-salinity'),
+    sourceFixedTemp: $('hyd-source-fixed-temp'), sourceFixedTempContainer: $('hyd-source-fixed-temp-container'),
+    sourceMinDepth: $('hyd-source-min-depth'), sourceSnapBtn: $('hyd-source-snap-btn'),
     sourceDrawBtn: $('hyd-source-draw-btn'), sourceTopLeft: $('hyd-source-top-left'), 
     sourceBottomRight: $('hyd-source-bottom-right'), sourceDEM: $('hyd-source-terrain-download-btn'), 
     sourceDEMResolution: $('hyd-source-terrain-resolution'), meteoAPI: $('era5-meteo-id'), 
@@ -44,7 +46,9 @@ let currentProject, nveLayer = null, nveSelected = false, picker = '', mapContai
     pointCollections = [], drawChecked = false, currentPolygon = null, polygonMarkers = [],
     demLayer = null, streamLayer = null, subbasinLayer = null, pointLayer = null, meteo, request, 
     catchmentLayer = null, meteoFollowing = false, weatherFollowing = false, variables, gridLayer = null;
-const METEO_KEY = 'meteo', WEATHER_KEY = 'weather';
+// Source: catchment outlet (DEM) vs. point where the water enters the model (inside a grid cell)
+let gridCells = [], gridZShore = null, outletPoint = null, snapLayer = null;
+const METEO_KEY = 'meteo', WEATHER_KEY = 'weather', SOURCE_MAX_SNAP = 200;
 
 setupTabs(document); await getProject();
 const mapObj = await initMap('leaflet-map-hyd-preparation');
@@ -101,12 +105,26 @@ function gridManagement() {
                 },
             }).addTo(mapObj);
             obj.hydGridText.value = file.name;
+            gridCells = gridCellsFromGeojson(data.content); gridZShore = data.zShore ?? null;
         } catch (error) { alert(`Uploading unstructured grid failed: ${error.message}`);
         } finally { e.target.value = ''; }
     });
 }
 
+// Water temperature of the inflow: computed (NVE / air temperature) when checked, otherwise one constant value
+function fixedWaterTemp() {
+    const v = obj.sourceFixedTemp.value.trim();
+    return (v === '' || isNaN(Number(v))) ? null : Number(v);
+}
+function toggleFixedWaterTemp() {
+    obj.sourceFixedTempContainer.style.display = obj.sourceWaterTemp.checked ? 'none' : 'flex';
+    const content = ["YYYY-MM-DD HH:MM:SS", "Discharge", "Inflow Water Temperature"];
+    deleteTable(obj.dischargeTable); addRowToTable(obj.dischargeTable, content);
+}
+
 async function nveSourceManagement(){
+    toggleFixedWaterTemp();
+    obj.sourceWaterTemp.addEventListener('change', toggleFixedWaterTemp);
     await loadClient('nve', obj.sourceAPIKey);
     const now = new Date(); now.setHours(0, 0, 0, 0);
     const start = new Date(now); start.setDate(start.getDate() - 20);
@@ -141,7 +159,8 @@ async function nveSourceManagement(){
             getSelectedLayer: () => nveLayer, 
             setSelectedLayer: (layer) => { nveLayer = layer; },
             getSelected: () => nveSelected, table: null, label: null, key: 'data-preparation', 
-            params: { stationID: obj.stationID, stationName: obj.stationName, basinArea: obj.basinArea }
+            params: { stationID: obj.stationID, stationName: obj.stationName, basinArea: obj.basinArea },
+            fitBounds: () => gridLayer ? gridLayer.getBounds() : null   // zoom to the grid if one is loaded
         }
         nveLayer = clearMap(nveLayer, mapObj);
         nveLayer = await pointPloter('nve', data.content.point, mapObj, contents);
@@ -153,7 +172,11 @@ async function nveSourceManagement(){
         if (stationID === '') { alert('Please select a station from NVE first.'); return; }
         const start = obj.sourceStart.value, end = obj.sourceEnd.value;
         if (start === '' || end === '') { alert('Please select start/end date(s).'); return; }
-        obj.dischargeContainer.style.display = 'block'; obj.dischargeLogText.value = '';
+        if (!obj.sourceWaterTemp.checked && fixedWaterTemp() === null) {
+            alert('Please enter the inflow water temperature (°C).'); return;
+        }
+        obj.dischargeLogContainer.style.display = 'block'; obj.dischargeLogText.value = '';
+        obj.dischargeTable.style.display = 'none';
         try {
             const contentChecker = {projectName: currentProject, key: key};
             const statusRes = await jsonLoader('check_download_status', contentChecker);
@@ -161,7 +184,8 @@ async function nveSourceManagement(){
             const contents = {
                 projectName: currentProject, apiKey: apiKey, ids: [[stationID]], 
                 interval: 60, startTime: start, endTime: end, timeZone: getLastTimeZone(),
-                variables: ['1001'], columns: ['Discharge (m³/s)'], key: key, logFile: logFile
+                variables: ['1001'], columns: ['Discharge (m³/s)'], key: key, 
+                logFile: logFile, waterTemp: obj.sourceWaterTemp.checked
             };
             const data = await jsonLoader('download_nve', contents);
             if (data.status === 'error') { alert(data.message); return; }
@@ -174,8 +198,17 @@ async function nveSourceManagement(){
                 if (csv.status === 'error') { 
                     alert(csv.message); deleteTable(obj.dischargeTable); return; 
                 }
-                addDataToTable(obj.dischargeTable, csv.columns, csv.content);
-                obj.dischargeLogContainer.style.display = 'none';
+                let columns = csv.columns, rows = csv.content;
+                if (!obj.sourceWaterTemp.checked) {       // not computed: the fixed value for every time step
+                    const fixed = fixedWaterTemp().toFixed(2);
+                    const wIdx = columns.findIndex(c => String(c).startsWith('Inflow Water Temperature'));
+                    if (wIdx < 0) {
+                        columns = [...columns, 'Inflow Water Temperature (°C)'];
+                        rows = rows.map(r => [...r, fixed]);
+                    } else rows = rows.map(r => r.map((v, i) => i === wIdx ? fixed : v));
+                }
+                addDataToTable(obj.dischargeTable, columns, rows);
+                obj.dischargeLogContainer.style.display = 'none'; 
                 obj.dischargeTable.style.display = 'table';
             }, logFile);
         } catch (error) {
@@ -242,6 +275,23 @@ async function sourceManagement() {
         if (streamLayer === null) { alert('Please detect streams first.'); return; }
         if (subbasinLayer !== null) { subbasinLayer = clearMap(subbasinLayer, mapObj); }
         picker = 'source'; obj.sourceContainer.style.display = 'none';
+        snapLayer = clearMap(snapLayer, mapObj); outletPoint = null;
+    });
+    obj.sourceSnapBtn.addEventListener('click', () => {
+        if (!outletPoint) { alert('Please pick a source (outlet) on the map first.'); return; }
+        if (gridCells.length === 0) { alert('Please upload the unstructured grid first.'); return; }
+        const minDepth = Number(obj.sourceMinDepth.value);
+        if (obj.sourceMinDepth.value === '' || isNaN(minDepth) || minDepth < 0) { alert('Please define a valid minimum depth (m).'); return; }
+        const r = snapToGrid(outletPoint.lat, outletPoint.lng, minDepth);
+        if (r.status === 'too_far') {
+            alert(`No grid cell within ${SOURCE_MAX_SNAP} m of the outlet (nearest: ${r.dist.toFixed(0)} m).\nPlease check the outlet or the grid.`);
+            return;
+        }
+        drawSnappedSource(r.lat, r.lon, minDepth);
+        let msg = r.moved ? `Source moved ${r.dist.toFixed(1)} m into the grid (cell depth ${fmtDepth(r.depth)} m).`
+            : `Source is already inside a cell ${fmtDepth(r.depth)} m deep. No change.`;
+        if (r.status === 'snapped_shallow' || r.status === 'inside_shallow') msg += `\nNo cell deeper than ${minDepth} m within ${SOURCE_MAX_SNAP} m.`;
+        alert(msg + '\nYou can drag the green point to adjust it.');
     });
     obj.sourceComputeBtn.addEventListener('click', async () => {
         const lat = obj.sourceLat.value, lon = obj.sourceLon.value;
@@ -256,17 +306,34 @@ async function sourceManagement() {
         if (dischargeData.rows.length === 0) { alert('Please compute discharge first.'); return; }
         const basinArea = obj.basinArea.value;
         if (basinArea === '') { alert('Please define basin station from NVE dataset.'); return; }
-        const initTemp = obj.sourceInitTemp.value;
-        if (initTemp === '') { alert('Please define initial temperature.'); return; }
         const initSalinity = obj.sourceInitSalinity.value;
         if (initSalinity === '') { alert('Please define initial salinity.'); return; }
+        // Water temperature: column of the discharge table (computed) or the fixed value (checkbox not checked)
+        const tIdx = dischargeData.columns.findIndex(c => c.startsWith('Inflow Water Temperature'));
+        const fixed = obj.sourceWaterTemp.checked ? null : fixedWaterTemp();
+        if (!obj.sourceWaterTemp.checked && fixed === null) { alert('Please enter the inflow water temperature (°C).'); return; }
+        if (obj.sourceWaterTemp.checked && tIdx < 0) {
+            alert('No inflow water temperature in the discharge table.' +
+                '\nPlease download the discharge again with the option "Inflow Water Temperature" checked.'
+            ); return;
+        }
         try {
             deleteTable(obj.sourceTable); obj.sourceContainer.style.display = 'block';
+            let missing = 0;
             dischargeData.rows.forEach(row => {
                 const discharge = Number(row[1]) * Number(subArea) / Number(basinArea);
-                const values = [row[0], discharge.toFixed(3), initSalinity, initTemp];
+                const raw = obj.sourceWaterTemp.checked ? row[tIdx] : fixed;
+                const temp = (
+                    raw === undefined || raw === null || raw === '' || 
+                    raw === 'null' || isNaN(Number(raw))) ? '' : Number(raw).toFixed(2)
+                    ;
+                if (temp === '') missing += 1;
+                const values = [row[0], discharge.toFixed(3), initSalinity, temp];
                 addRowToTable(obj.sourceTable, values, true);
             });
+            if (missing > 0) alert(
+                `${missing} row(s) have no inflow water temperature. Please fill the column "Inflow Water Temperature (°C)" before saving.`
+            );
         } catch (error) { 
             alert(`Computing subbasin failed: ${error.message}`);
             obj.sourceContainer.style.display = 'none'; return;
@@ -548,6 +615,7 @@ function mapOptions(map) {
                 style: { color: 'blue', weight: 2, fillColor: '#10b9d6', fillOpacity: 0.5 }
             }).addTo(map);
             obj.sourceLat.value = e.latlng.lat; obj.sourceLon.value = e.latlng.lng;
+            outletPoint = e.latlng; snapLayer = clearMap(snapLayer, map);
             obj.sourceArea.value = response.area; picker = ''; hoverTooltip.closeTooltip();
         } else if (picker === 'source-draw' && drawChecked) {
             pointCollections.push(e.latlng);
@@ -585,4 +653,77 @@ function mapOptions(map) {
 function clearMap(layer, map) {
     if (layer) { map.removeLayer(layer); }
     return null;
+}
+
+// ---------- Source point: snap the catchment outlet into the grid ----------
+function gridCellsFromGeojson(geojson) {
+    // One entry per grid cell: outer ring [[lon, lat], ...], centre and bed level (from /grid_from_nc)
+    return (geojson?.features || []).map(f => {
+        const g = f.geometry; if (!g) return null;
+        const ring = g.type === 'Polygon' ? g.coordinates[0] : g.type === 'MultiPolygon' ? g.coordinates[0][0] : null;
+        if (!ring || ring.length < 3) return null;
+        const pts = ring.slice(0, -1).length >= 3 ? ring.slice(0, -1) : ring;
+        const cx = pts.reduce((s, p) => s + p[0], 0) / pts.length, cy = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+        const bed = f.properties?.bed;
+        return { ring, cx, cy, bed: (bed === null || bed === undefined) ? null : Number(bed) };
+    }).filter(Boolean);
+}
+function pointInRing(lon, lat, ring) {
+    let inside = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const [xi, yi] = ring[i], [xj, yj] = ring[j];
+        if (((yi > lat) !== (yj > lat)) && (lon < (xj - xi) * (lat - yi) / (yj - yi) + xi)) inside = !inside;
+    }
+    return inside;
+}
+function distM(lat1, lon1, lat2, lon2) {
+    const dx = (lon2 - lon1) * 111320 * Math.cos(lat1 * Math.PI / 180), dy = (lat2 - lat1) * 110540;
+    return Math.hypot(dx, dy);
+}
+function cellDepth(c) {   // depth below the shoreline level (datum independent)
+    return (c.bed === null || gridZShore === null) ? null : gridZShore - c.bed;
+}
+function fmtDepth(d) { return (d === null || d === undefined || isNaN(d)) ? '?' : Number(d).toFixed(1); }
+function findCell(lat, lon) {
+    return gridCells.find(c => pointInRing(lon, lat, c.ring)) || null;
+}
+function snapToGrid(lat, lon, minDepth) {
+    // Keep the point if its cell is deep enough, otherwise move it to the centre of the nearest cell
+    // at least minDepth deep within SOURCE_MAX_SNAP m (none: nearest cell of any depth)
+    const deepEnough = c => { const d = cellDepth(c); return d === null || d >= minDepth; };
+    const cell = findCell(lat, lon);
+    if (cell && deepEnough(cell)) return { lat, lon, moved: false, dist: 0, depth: cellDepth(cell), status: 'inside' };
+    const ranked = gridCells.map(c => ({ c, d: distM(lat, lon, c.cy, c.cx) })).filter(o => o.d <= SOURCE_MAX_SNAP)
+        .sort((a, b) => a.d - b.d);
+    let best = ranked.find(o => deepEnough(o.c)), status = 'snapped';
+    if (!best) { best = ranked[0]; status = 'snapped_shallow'; }
+    if (!best) {
+        const dmin = Math.min(...gridCells.map(c => distM(lat, lon, c.cy, c.cx)));
+        return { lat, lon, moved: false, dist: dmin, depth: null, status: cell ? 'inside_shallow' : 'too_far' };
+    }
+    return { lat: best.c.cy, lon: best.c.cx, moved: true, dist: best.d, depth: cellDepth(best.c), status };
+}
+function drawSnappedSource(lat, lon, minDepth) {
+    // Red/blue circle = catchment outlet (DEM), green draggable point = model source, dashed line between
+    snapLayer = clearMap(snapLayer, mapObj);
+    const icon = L.divIcon({ className: '', iconSize: [14, 14], iconAnchor: [7, 7],
+        html: '<div style="width:14px;height:14px;border-radius:50%;background:#22c55e;border:2px solid #fff;box-shadow:0 0 3px #000;"></div>' });
+    const marker = L.marker([lat, lon], { icon, draggable: true, zIndexOffset: 1000 });
+    const line = L.polyline([outletPoint, [lat, lon]], { color: '#22c55e', weight: 2, dashArray: '5 5' });
+    snapLayer = L.layerGroup([line, marker]).addTo(mapObj);
+    const update = (la, lo) => {
+        marker.setLatLng([la, lo]); line.setLatLngs([outletPoint, [la, lo]]);
+        obj.sourceLat.value = la; obj.sourceLon.value = lo;
+        const cell = findCell(la, lo);
+        marker.bindTooltip(`Model source: ${distM(outletPoint.lat, outletPoint.lng, la, lo).toFixed(1)} m from outlet, `
+            + `cell depth ${fmtDepth(cell ? cellDepth(cell) : null)} m`, { className: 'dash-tooltip' });
+    };
+    update(lat, lon);
+    marker.on('dragend', () => {
+        const p = marker.getLatLng();
+        if (findCell(p.lat, p.lng)) { update(p.lat, p.lng); return; }   // inside the grid: keep the user's choice
+        const r = snapToGrid(p.lat, p.lng, minDepth);
+        if (r.status === 'too_far') { alert('The point must be inside the grid.'); update(Number(obj.sourceLat.value), Number(obj.sourceLon.value)); return; }
+        update(r.lat, r.lon);   // dropped outside: back to the nearest suitable cell
+    });
 }

@@ -24,12 +24,10 @@ _lock = threading.Lock()
 # Routes that add data to the project folder: blocked when the owner's quota is full
 GROWTH_PREFIXES = ("/start_", "/upload_", "/download_")
 GROWTH_SUFFIXES = ("_upload",)
-GROWTH_ROUTES = {
-    "/setup_new_project", "/copy_project", "/clone_waq", "/generate_mdu", "/create_baseline_calibration",
+GROWTH_ROUTES = {"/setup_new_project", "/copy_project", "/clone_waq", "/generate_mdu", "/create_baseline_calibration",
     "/save_scenario_calibration", "/finish_calibration", "/wflow_model", "/hyd_weather_download", "/clip_dem",
     "/catchment_definer", "/grid_saver", "/grid_interpolation", "/save_era5", "/save_weather", "/save_weather_csv",
-    "/save_forcing_weather", "/waq_config_writer", "/river_saver",
-}
+    "/save_forcing_weather", "/waq_config_writer", "/river_saver"}
 NOT_GROWTH = {"/download_station"}         # returns the data to the browser, stores nothing
 
 def is_growth_route(path: str) -> bool:
@@ -116,7 +114,7 @@ def status(owner: str, is_admin: bool = False, viewer: str | None = None) -> dic
     if pct >= 100:
         level = "full"
         msg = (f"Storage quota reached - {who[0].lower() + who[1:]} using {_fmt(used)} of {whose} {_fmt(quota)}. New simulations, uploads and "
-               "downloads are blocked. Delete old scenarios or projects you no longer need to free up space.")
+            "downloads are blocked. Delete old scenarios or projects you no longer need to free up space.")
     elif pct >= QUOTA_WARN_PERCENT:
         level = "warn"
         msg = (f"{who} using {_fmt(used)} of {whose} {_fmt(quota)} storage quota ({pct:.0f}%). "

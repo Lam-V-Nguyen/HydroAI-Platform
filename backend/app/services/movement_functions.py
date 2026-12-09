@@ -98,10 +98,8 @@ def init_data(meta_path: str, polygon_path: str, map_path: str, frame_path: str,
     try:
         if "time" not in uds.coords and "time" not in uds.dims: return "No time in data."
         grid = uds.ugrid.grid; face_dim = grid.face_dimension; uvar = vvar = None
-        if layer == "mean":
-            uvar, vvar = pick(uds, constants.U_NAMES_AVG), pick(uds, constants.V_NAMES_AVG)
-        if uvar is None or vvar is None:
-            uvar, vvar = pick(uds, constants.U_NAMES), pick(uds, constants.V_NAMES)
+        if layer == "mean": uvar, vvar = pick(uds, constants.U_NAMES_AVG), pick(uds, constants.V_NAMES_AVG)
+        if uvar is None or vvar is None: uvar, vvar = pick(uds, constants.U_NAMES), pick(uds, constants.V_NAMES)
         if uvar is None or vvar is None:
             return f"Could not find velocity variables. ({constants.U_NAMES + constants.U_NAMES_AVG}). Found: {list(uds.data_vars)}"
         dvar = pick(uds, constants.DEPTH_NAMES); s1var = pick(uds, constants.S1_NAMES) if dvar is None else None
@@ -113,14 +111,12 @@ def init_data(meta_path: str, polygon_path: str, map_path: str, frame_path: str,
             if map_path.lower().endswith('.zarr'): ds = xr.open_zarr(map_path)
             else: ds = xr.open_dataset(map_path)
             with ds:
-                gdf = functions.unstructuredGridCreator(ds)
-                gdf = gdf.dissolve()
+                gdf = functions.unstructuredGridCreator(ds); gdf = gdf.dissolve()
                 if gdf.crs != 'EPSG:4326': gdf = gdf.to_crs('EPSG:4326')
                 gdf.to_file(polygon_path, driver='GeoJSON')
         polygon, polygon_geojson = load_polygon(polygon_path)
         auto_info = None
-        if res in (None, "", "auto", 0):
-            res, auto_info = auto_resolution(grid, polygon, T, budget_gb, max_frame_mb)
+        if res in (None, "", "auto", 0): res, auto_info = auto_resolution(grid, polygon, T, budget_gb, max_frame_mb)
         res = float(res)
         if res <= 0: return "Resolution must be > 0."
         west, south, east, north = polygon.bounds
@@ -172,8 +168,7 @@ def init_data(meta_path: str, polygon_path: str, map_path: str, frame_path: str,
         out.flush(); del out; out = None; os.replace(tmp_frames, frame_path)
         np.save(mask_path, valid.reshape(ny, nx).astype(np.uint8))
         allspd = np.concatenate(speed_samples) if speed_samples else np.array([1.0])
-        meta = {
-            "format": 2, "name": "Velocity",
+        meta = {"format": 2, "name": "Velocity",
             "version": f"{int(time.time())}-{res:g}-{layer}", "nx": nx, "ny": ny, "n_valid": int(Nv),
             "lon0": float(xc[0]), "lat0": float(yc[0]), "dlon": dlon, "dlat": dlat,
             "bounds": [[south, west], [south + ny * dlat, west + nx * dlon]],
@@ -184,8 +179,7 @@ def init_data(meta_path: str, polygon_path: str, map_path: str, frame_path: str,
             "scale": {"u": constants.UV_SCALE, "v": constants.UV_SCALE, "depth": constants.DEPTH_SCALE}, 
             "nodata": constants.NODATA_DEM, "speed_max": max(float(np.percentile(allspd, 99.5)), 0.01),
             "depth_max": max(depth_max, 0.5), "polygon": polygon_geojson,
-            "size_mb": round(T * 3 * Nv * 2 / 1e6, 1),
-        }
+            "size_mb": round(T * 3 * Nv * 2 / 1e6, 1)}
         tmp_meta = meta_path + ".tmp"
         with open(tmp_meta, "w", encoding="utf-8") as f:
             json.dump(meta, f, ensure_ascii=False)

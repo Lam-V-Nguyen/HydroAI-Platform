@@ -42,16 +42,13 @@ def send(to: str | list[str], subject: str, text: str) -> bool:
 def invite_text(name: str, username: str, link: str, hours: int, inviter: str) -> str:
     return (f"Hello {name or username},\n\n{inviter} has invited you to {APP_NAME} ({PUBLIC_URL}).\n\n"
         f"Your username: {username}\nSet your password here (valid for {hours} hours, single use):\n{link}\n\n"
-        "If you did not expect this invitation, you can ignore this e-mail.\n"
-    )
+        "If you did not expect this invitation, you can ignore this e-mail.\n")
 
 def reset_text(name: str, username: str, link: str, hours: int) -> str:
     return (f"Hello {name or username},\n\nA password reset was requested for your {APP_NAME} account '{username}'.\n"
         f"Choose a new password here (valid for {hours} hours, single use):\n{link}\n\n"
-        "If you did not request this, ignore this e-mail - your password stays unchanged.\n"
-    )
+        "If you did not request this, ignore this e-mail - your password stays unchanged.\n")
 
 def access_request_text(username: str, email: str, full_name: str, organisation: str, note: str) -> str:
     return (f"New access request for {APP_NAME}:\n\nUsername: {username}\nName: {full_name}\nE-mail: {email}\n"
-        f"Organisation: {organisation}\nMessage: {note}\n\nApprove or reject it in {PUBLIC_URL}/admin\n"
-    )
+        f"Organisation: {organisation}\nMessage: {note}\n\nApprove or reject it in {PUBLIC_URL}/admin\n")
