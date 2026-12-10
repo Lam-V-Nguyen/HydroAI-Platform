@@ -9,7 +9,13 @@ from contextlib import asynccontextmanager
 from urllib.parse import urlparse
 from dotenv import load_dotenv
 
-load_dotenv()
+# Repository root = the clone this file belongs to (backend/app/config.py -> ../..)
+REPO_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+# .env is read ONLY from inside this clone (backend/app/.env, backend/.env, <repo>/.env - first one found),
+# never from a parent folder: a second clone must not pick up the .env (and the folders) of another clone
+DOTENV_PATH = next((p for p in (os.path.join(REPO_ROOT, "backend", "app", ".env"), os.path.join(REPO_ROOT, "backend", ".env"),
+    os.path.join(REPO_ROOT, ".env")) if os.path.isfile(p)), None)
+if DOTENV_PATH: load_dotenv(DOTENV_PATH)
 
 def _env(name: str, default=None, required: bool = False):
     v = os.getenv(name)
@@ -33,7 +39,9 @@ if env_mode not in ("development", "production"):
 IS_PROD = env_mode == "production"
 
 # ============== Folders ================
-PROJECT_DES = _env("PROJECT_DES", required=True)
+# PROJECT_DES (optional): repository root; default = the clone this file belongs to
+PROJECT_DES = os.path.normpath(_env("PROJECT_DES", REPO_ROOT))
+_SAME_CLONE = os.path.normcase(os.path.realpath(PROJECT_DES)) == os.path.normcase(os.path.realpath(REPO_ROOT))
 PROJECT_ROOT = _path("PROJECT_ROOT", os.path.join(PROJECT_DES, "backend/projects"))
 SOURCE_BACKEND = _path("SOURCE_BACKEND", os.path.join(PROJECT_DES, "backend/src"))
 SOURCE_FRONTEND = _path("SOURCE_FRONTEND", os.path.join(PROJECT_DES, "frontend/src"))
@@ -174,7 +182,13 @@ async def lifespan(app):
     if app.state.redis is None:
         if REQUIRE_REDIS: raise RuntimeError(f"Redis is required (REQUIRE_REDIS) but not reachable at {REDIS_URL}")
         log.warning("Redis server is not running - using in-memory caches only.")
-    log.info("Fjord Platform started (ENV=%s, PUBLIC_URL=%s)", env_mode, PUBLIC_URL)
+    log.info("HydroAI Platform started (ENV=%s, PUBLIC_URL=%s)", env_mode, PUBLIC_URL)
+    log.info("Code: %s | .env: %s | PROJECT_ROOT: %s | DATA_DIR: %s | SOURCE_FRONTEND: %s",
+        REPO_ROOT, DOTENV_PATH or "(none - environment variables only)", PROJECT_ROOT, DATA_DIR, SOURCE_FRONTEND)
+    if not _SAME_CLONE:
+        log.warning("PROJECT_DES (%s) is NOT the folder this code runs from (%s): projects, user accounts and "
+            "frontend files come from that other folder. Remove PROJECT_DES from .env / the system environment "
+            "variables (or set it to this folder) unless this is intended.", PROJECT_DES, REPO_ROOT)
     yield
     try:
         app.state.dataset_manager.close()

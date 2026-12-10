@@ -56,14 +56,12 @@ async function login() {
         const data = await jsonLoader('auth_check', { projectName: getLastProject() });
         userName = data.user === 'admin' ? '' : data.user;
         // The last project saved in this browser no longer exists for this user (deleted, renamed, saved by
-        // another account on the same browser…) -> go back to the sample project instead of using a missing one
-        if (data.project_exists === false) setLastProject('public:demo');
-    } catch (e) {
-        console.error('auth_check failed', e); userName = '';
-    }
-    const project = getLastProject();
-    showNotes(`${userName}/${project}`);
-    document.getElementById('project-chip-label').textContent = projectLabel(project);
+        // another account or by ANOTHER INSTALLATION on the same localhost address…) -> open the sample project
+        // of THIS installation, or no project at all when it has none (never a project that does not exist here)
+        if (data.project_exists === false) setLastProject(data.default_project || '');
+    } catch (e) { console.error('auth_check failed', e); userName = ''; }
+    const project = getLastProject(); showNotes(`${userName}/${project}`);
+    document.getElementById('project-chip-label').textContent = project ? projectLabel(project) : 'No project';
     selectedTimeZone = getLastTimeZone(); showTimeZone(currentTimeZone, selectedTimeZone);
 }
 
@@ -71,8 +69,7 @@ export function showNotes(note) {
     // The "Project: user/project" format is read by iframes via GET_USER -> do not change
     const noteDiv = document.querySelector('.project-note');
     if (!noteDiv) return;
-    noteDiv.textContent = `Project: ${note}`;
-    noteDiv.title = note;
+    noteDiv.textContent = `Project: ${note}`; noteDiv.title = note;
 }
 
 function showTimeZone(current, selected) {

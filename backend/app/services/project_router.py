@@ -19,7 +19,8 @@ async def auth_check(request: Request, user=Depends(functions.basic_auth)):
         try: functions.project_definer(body['projectName'], user); project_exists = True
         except HTTPException: project_exists = False
     return {"user": user, "output": output, "role": u.role if u else None,
-        "full_name": u.full_name if u else "", "is_admin": bool(u and u.is_admin), "project_exists": project_exists}
+        "full_name": u.full_name if u else "", "is_admin": bool(u and u.is_admin), "project_exists": project_exists,
+        "default_project": (functions.public_refs() or [""])[0]}
 
 @router.post("/get_timezone")
 def get_timezone(body=Depends(functions.json_body)):
