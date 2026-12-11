@@ -368,7 +368,7 @@ async function dataBaseOptions() {
             lakeLayer = polygonPlotter(dataLake, mapObj, entireNorway, true);
             return;
         }
-        if (Object.keys(lakesData).length === 0) { await loadLakes(currentProject); }
+        if (Object.keys(lakesData).length === 0) { await loadLakes(); }
         obj.lakeSelector.innerHTML = lakesData[selectedLake]
             .map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join(''); 
         obj.lakeSelector.value = lakesData[selectedLake][0]; 
@@ -383,7 +383,7 @@ async function dataBaseOptions() {
             const tbody = obj.lakeTable.querySelector("tbody"); tbody.innerHTML = '';
             deleteTable(obj.lakeTable); addRowToTable(obj.lakeTable, row);
         } 
-        if (Object.keys(lakesData).length === 0) { await loadLakes(currentProject); } 
+        if (Object.keys(lakesData).length === 0) { await loadLakes(); } 
         obj.municipalityList.innerHTML = ''; 
         // Add "All Municipalities" option 
         const allLi = document.createElement("li"); 
@@ -923,7 +923,7 @@ async function addItems(currentProject, value) {
     signalSender('showOverlay', 'Loading all Lakes for entire Norway.\nPlease wait...');
     const response = await jsonLoader('search_lake', { 
         projectName: currentProject, name: value 
-    });
+    }); signalSender('hideOverlay');
     if (response.status === "error") { alert(response.message); return; }
     if (response.content.length === 0) { obj.sugesstionLake.style.display = 'none'; return; } 
     obj.sugesstionLake.innerHTML = ''; 
@@ -935,17 +935,15 @@ async function addItems(currentProject, value) {
             obj.lakeSelector.innerHTML = `<option value="${escapeHtml(lake)}">${escapeHtml(lake)}</option>`; 
             obj.sugesstionLake.style.display = 'none'; obj.lakeSelector.dispatchEvent(new Event('change')); 
         }); 
-        obj.sugesstionLake.appendChild(div); 
-    }); 
-    obj.sugesstionLake.style.display = 'block'; signalSender('hideOverlay');
+        obj.sugesstionLake.appendChild(div);
+    }); obj.sugesstionLake.style.display = 'block';
 }
 
-async function loadLakes(currentProject){
+async function loadLakes(){
     signalSender('showOverlay', "Initializing Database for entire Norway's Lakes.\nPlease wait...");
-    const response = await jsonLoader('init_lakes', {projectName: currentProject});
+    const response = await jsonLoader('init_lakes', {}); signalSender('hideOverlay');
     if (response.status === "error") { alert(response.message); return; }
-    signalSender('hideOverlay'); lakesData = response.content;
-    dataLake = lakesData.lake; dataDepth = lakesData.depth;
+    lakesData = response.content; dataLake = lakesData.lake; dataDepth = lakesData.depth;
 }
 
 async function drawPolygon(pointList, map) {
