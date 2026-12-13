@@ -734,31 +734,54 @@ async def finish_calibration(request: Request, user=Depends(functions.basic_auth
     extend_task = None
     try:
         body = await request.json()
-        old_project, new_project = body.get('oldName'), body.get('newName')
-        project_old, _ = functions.project_definer(old_project, user)
-        project_new, _ = functions.project_definer(new_project, user, must_exist=False)
-        checked = body.get('delete', False)
+        project_old, _ = functions.project_definer(body.get('oldName'), user)
+        project_new, _ = functions.project_definer(body.get('newName'), user)
+        functions.require_owner(project_new, user)
+        checked = body.get('delete', False) is True
+        if checked: functions.require_owner(project_old, user)
+        if os.path.normcase(project_old) == os.path.normcase(project_new):
+            return JSONResponse({"status": "error", "message": "The calibrated and the original scenario must be different."})
+        for p in (project_old, project_new):
+            if _running_simulation(p):
+                return JSONResponse({"status": "error", "message": f"A calibration simulation of '{p}' is running. Stop it first."})
         old_dir, new_dir = os.path.join(PROJECT_ROOT, project_old), os.path.join(PROJECT_ROOT, project_new)
+        folders = ['DFM_DELWAQ', 'input', 'output/HYD']
+        missing = [f for f in folders if not os.path.isdir(os.path.join(old_dir, f))]
+        if missing:
+            return JSONResponse({"status": "error", "message": f"Scenario '{project_old}' has no {', '.join(missing)}. "
+                "Run the calibrated scenario first (Run HYD Scenario)."})
         redis = request.app.state.redis; lock = redis.lock(f"{project_old}:copy_project", timeout=30)
         async with lock:
-            # Optional: auto-extend lock if deletion may take long
             extend_task = asyncio.create_task(functions.auto_extend(lock))
-            def _copy():                                  # file copies run in a worker thread (event loop stays free)
-                calibration_dir = os.path.join(new_dir, 'calibration')
-                if os.path.exists(calibration_dir): functions.safe_remove(calibration_dir)
-                folders = ['DFM_DELWAQ', 'input', 'output/HYD']
-                for item in folders:
-                    temp_dir = os.path.join(new_dir, item)
-                    if os.path.exists(temp_dir): functions.safe_remove(temp_dir)
-                    shutil.copytree(os.path.join(old_dir, item), temp_dir)
+            def _copy(): 
+                # 1. Copy everything into temporary folders first: nothing in the original changes if this fails
+                staged = []
+                try:
+                    for item in folders:
+                        tmp = os.path.join(new_dir, f"{item}.__new__")
+                        if os.path.exists(tmp): functions.safe_remove(tmp)
+                        shutil.copytree(os.path.join(old_dir, item), tmp); staged.append((item, tmp))
+                except Exception:
+                    for _, tmp in staged: functions.safe_remove(tmp)
+                    raise
+                # 2. Swap them in. The 'calibration' folder of the original scenario is KEPT (calibration history)
+                for item, tmp in staged:
+                    functions.safe_replace(tmp, os.path.join(new_dir, item))
                 log_file = os.path.join(old_dir, 'logs', 'log_hyd.txt')
-                if os.path.exists(log_file): shutil.copy2(log_file, os.path.join(new_dir, 'logs', 'log_hyd.txt'))
+                if os.path.exists(log_file):
+                    os.makedirs(os.path.join(new_dir, 'logs'), exist_ok=True)
+                    shutil.copy2(log_file, os.path.join(new_dir, 'logs', 'log_hyd.txt'))
+                with open(os.path.join(new_dir, "input", 'calibration.json'), 'w', encoding='utf-8') as f:
+                    json.dump({'calibration': True}, f)
             await run_in_threadpool(_copy)
-        if checked == True: await run_in_threadpool(functions.safe_remove, old_dir)
-        calibration_path = os.path.join(PROJECT_ROOT, project_new, "input", 'calibration.json')
-        with open(calibration_path, 'w', encoding='utf-8') as f:
-            json.dump({'calibration': True}, f)
-        return JSONResponse({"status": "ok", 'message': f"Scenario '{new_project}' is overwritten successfully."})
+        if hasattr(request.app.state, "project_cache"): request.app.state.project_cache.pop(project_new, None)
+        if checked:
+            await run_in_threadpool(functions.safe_remove, old_dir)
+            if '/' in project_old:
+                from services import auth_store
+                auth_store.drop_project_shares(*project_old.split('/', 1))
+            if hasattr(request.app.state, "project_cache"): request.app.state.project_cache.pop(project_old, None)
+        return JSONResponse({"status": "ok", 'message': f"Scenario '{project_new}' is overwritten successfully."})
     except Exception as e: functions.error("/finish_calibration", e)
     finally:
         if extend_task:

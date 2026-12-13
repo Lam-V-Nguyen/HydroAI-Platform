@@ -730,6 +730,7 @@ function calibrationManager() {
     obj.overridesBtn.addEventListener('click', async () => {
         const calibrationScenario = selectedProject(obj.comparisonSimProject, 'a calibrated HYD scenario'); if (!calibrationScenario) return;
         const originalScenario = selectedProject(obj.initialSimProject, 'an original HYD scenario'); if (!originalScenario) return;
+        if (calibrationScenario === originalScenario) { alert('Please choose two different scenarios.'); return; }
         if (!confirm(
             `1. This option is going to overwrite the original scenario by the calibrated scenario.\n` + 
             `2. If you already ran WAQ simuation(s) using the original scenario. You must run the WAQ simulation(s) again.\n` +
@@ -738,8 +739,7 @@ function calibrationManager() {
         )) { return; }
         signalSender('showOverlay', `Copying scenario '${calibrationScenario}' → scenario '${originalScenario}'`);
         const content = { 
-            oldName: calibrationScenario, newName: originalScenario, 
-            delete: obj.deleteCalibrationChecker.checked
+            oldName: calibrationScenario, newName: originalScenario, delete: obj.deleteCalibrationChecker.checked
         }
         const res = await jsonLoader('finish_calibration', content);
         signalSender('hideOverlay'); alert(res.message);
