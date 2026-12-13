@@ -359,7 +359,7 @@ def evaluate_baseline_calibration(body: dict = Depends(functions.json_body), use
         depths = [x.strip() for x in str(body.get('depthSelection') or '').split(",") if x.strip()]
         measured, _, qc = calibration_functions.observations(body.get('obsData'), time_zone)
         obs_df = calibration_functions.split_temp_from_depth(measured, depths, time_col)
-        obs_df, _ = calibration_functions.series_outliers(obs_df, depths_selected, time_col)
+        obs_df, _ = calibration_functions.series_outliers(obs_df, depths, time_col)
         if obs_df.empty: return JSONResponse({"status": "error", "message": "No observation profiles for the selected depths."})
         obs_df[time_col] = pd.to_datetime(obs_df[time_col], utc=True)
         calibration_dir = os.path.join(PROJECT_ROOT, project_name, "calibration")

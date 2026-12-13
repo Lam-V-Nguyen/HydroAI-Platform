@@ -429,9 +429,9 @@ function calibrationManager() {
         try {
             signalSender('showOverlay', 'Getting entire calibration log. Please wait...');
             const content = { projectName: project, folder: key, logFile: logFile }
-            const res = await jsonLoader('load_log_calibration', content);
+            const res = await jsonLoader('load_log_calibration', content); signalSender('hideOverlay');
             if (res.status === 'error') { alert(res.message); return; }
-            obj.calibrationLog.value = res.content; signalSender('hideOverlay');
+            obj.calibrationLog.value = res.content;
         } catch (error) { alert(`Load calibration log failed: ${error.message}`); }
     });
     obj.iterationBtn.addEventListener('click', async () => {

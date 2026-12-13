@@ -202,8 +202,7 @@ def project_inventory(project_name: str) -> dict:
     if os.path.exists(calibration_path):
         try:
             with open(calibration_path, 'r', encoding='utf-8') as f:
-                data = json.load(f)
-                calibration_checked = data.get('calibration', False)
+                data = json.load(f); calibration_checked = data.get('calibration', False)
         except (json.JSONDecodeError, OSError): calibration_checked = False
     pipeline = [
         {"key": "data", "label": "Input data", "done": n_inputs > 0, "tool": "preparation-hyd"},
@@ -215,8 +214,7 @@ def project_inventory(project_name: str) -> dict:
     return {"exists": os.path.isdir(pdir),
         "hyd_results": len(hyd_his), "waq_results": len(waq_his),
         "waq_scenarios": len(waq_scen), "gis_layers": gis_layers,
-        "flow_projects": flows, "input_files": n_inputs, "grids": len(grid_files),
-        "pipeline": pipeline,
+        "flow_projects": flows, "input_files": n_inputs, "grids": len(grid_files), "pipeline": pipeline,
         "pipeline_progress": round(100 * sum(p["done"] for p in pipeline) / len(pipeline)),
         "last_result": max(stamps) if stamps else None}
 
@@ -409,8 +407,7 @@ def summarize(project_name: str, end: str | None, period: str | None) -> dict:
     inventory = project_inventory(project_name)
     pr = ProjectResults(project_name); info = pr.info()
     base = {"project": project_name, "inventory": inventory, "simulation": info,
-        "generated": datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
-    }
+        "generated": datetime.now().strftime("%Y-%m-%dT%H:%M:%S")}
     if not (pr.has_hyd or pr.has_waq):
         return {**base, "mode": "empty", "kpis": [], "checks": [], "contributions": [],
             "risk_distribution": {"high": 0, "medium": 0, "low": 0}, "gauges": {}, "quality": [],

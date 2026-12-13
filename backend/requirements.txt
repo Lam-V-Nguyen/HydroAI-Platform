@@ -4,8 +4,12 @@
 # python.exe -m pip install --upgrade pip
 # 3. Install: pip install -r .\backend\requirements.txt
 
-# python tools/manage_users.py import-json ..\backend\allowed_users.json --admin vlnguyen
-# python tools/manage_users.py list
+# Softs
+# 1. python-3.13.11-amd64
+# 2. Redis-x64-5.0.14.1
+
+# python .\backend\tools\manage_users.py import-json .\backend\allowed_users.json --admin vlnguyen
+# python .\backend\tools\manage_users.py list
 
 
 uvicorn[standard]==0.46.0
