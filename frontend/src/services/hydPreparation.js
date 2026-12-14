@@ -199,9 +199,14 @@ async function nveSourceManagement(){
                     alert(csv.message); deleteTable(obj.dischargeTable); return; 
                 }
                 let columns = csv.columns, rows = csv.content;
+                // Replace the column name to match the table header
+                columns = columns.map(c => {    
+                    if (c === 'Water Temperature (°C)') return 'Inflow Water Temperature (°C)';
+                    return c;
+                });
                 if (!obj.sourceWaterTemp.checked) {       // not computed: the fixed value for every time step
                     const fixed = fixedWaterTemp().toFixed(2);
-                    const wIdx = columns.findIndex(c => String(c).startsWith('Inflow Water Temperature'));
+                    const wIdx = columns.findIndex(c => String(c).startsWith('Inflow Water Temperature (°C)'));
                     if (wIdx < 0) {
                         columns = [...columns, 'Inflow Water Temperature (°C)'];
                         rows = rows.map(r => [...r, fixed]);
@@ -309,7 +314,7 @@ async function sourceManagement() {
         const initSalinity = obj.sourceInitSalinity.value;
         if (initSalinity === '') { alert('Please define initial salinity.'); return; }
         // Water temperature: column of the discharge table (computed) or the fixed value (checkbox not checked)
-        const tIdx = dischargeData.columns.findIndex(c => c.startsWith('Inflow Water Temperature'));
+        const tIdx = dischargeData.columns.findIndex(c => c.startsWith('Inflow Water Temperature (°C)'));
         const fixed = obj.sourceWaterTemp.checked ? null : fixedWaterTemp();
         if (!obj.sourceWaterTemp.checked && fixed === null) { alert('Please enter the inflow water temperature (°C).'); return; }
         if (obj.sourceWaterTemp.checked && tIdx < 0) {
