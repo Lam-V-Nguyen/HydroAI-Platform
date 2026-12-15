@@ -696,9 +696,8 @@ function unGridManager() {
         }
     });
     obj.customeOptCheckbox.addEventListener('change', async (e) => {
-        if (e.target.checked) {
-            obj.iterationContainer.style.display = 'flex'; obj.levelContainer.style.display = 'flex';
-        } else { obj.iterationContainer.style.display = 'none'; obj.levelContainer.style.display = 'none'; }
+        if (e.target.checked) { obj.levelContainer.style.display = 'flex';
+        } else { obj.levelContainer.style.display = 'none'; }
     });
     obj.optimizeBtn.addEventListener('click', async () => {
         const autoChecked = obj.autoOptCheckbox.checked, customChecked = obj.customeOptCheckbox.checked;
