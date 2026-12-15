@@ -766,7 +766,7 @@ async def finish_calibration(request: Request, user=Depends(functions.basic_auth
                     raise
                 # 2. Swap them in. The 'calibration' folder of the original scenario is KEPT (calibration history)
                 for item, tmp in staged:
-                    functions.safe_replace(tmp, os.path.join(new_dir, item))
+                    functions.replace_dir(tmp, os.path.join(new_dir, item))
                 log_file = os.path.join(old_dir, 'logs', 'log_hyd.txt')
                 if os.path.exists(log_file):
                     os.makedirs(os.path.join(new_dir, 'logs'), exist_ok=True)
