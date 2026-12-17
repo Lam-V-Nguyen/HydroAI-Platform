@@ -185,7 +185,7 @@
                     <time class="clock" id="clock">--:--</time>
                     <p class="date" id="date"></p>
                     <div class="panel-actions">
-                        <button class="collapse" id="collapse" aria-expanded="true" aria-controls="panelBody" title="Collapse panel">–</button>
+                        <button class="collapse" id="collapse" aria-expanded="true" aria-controls="panelBody" title="Collapse panel">-</button>
                         <button class="collapse" id="close" title="Close panel">x</button>
                     </div>
                 </header>
@@ -226,13 +226,13 @@
                         <label for="curve">Speed curve</label>
                         <select id="curve">
                             <option value="linear">Linear</option>
-                            <option value="sqrt" selected>Square root – boost slow flow</option>
-                            <option value="log">Logarithmic – strong boost</option>
+                            <option value="sqrt" selected>Square root - boost slow flow</option>
+                            <option value="log">Logarithmic - strong boost</option>
                         </select>
                     </div>
-                    <label class="row">Particles Density<output id="countOut"></output>
+                    <label class="row">Particle Density<output id="countOut"></output>
                     <input type="range" id="count" min="1000" max="20000" step="500" value="5000"></label>
-                    <label class="row">Particles Speed<output id="speedOut"></output>
+                    <label class="row">Particle Speed<output id="speedOut"></output>
                     <input type="range" id="pspeed" min="0.2" max="4" step="0.1" value="1"></label>
                     <label class="row">Trail Length<output id="trailOut"></output>
                     <input type="range" id="trail" min="0.80" max="0.985" step="0.005" value="0.93"></label>
@@ -245,9 +245,9 @@
                     <h2>Observation Point</h2>
                     <p class="hint" id="probeHint">Click on a point inside the area to view the time series.</p>
                     <dl class="readout" id="readout" hidden>
-                        <div><dt>Velocity</dt><dd id="rSpeed">–</dd></div>
-                        <div><dt>Direction</dt><dd id="rDir">–</dd></div>
-                        <div><dt>Depth</dt><dd id="rDepth">–</dd></div>
+                        <div><dt>Velocity</dt><dd id="rSpeed">-</dd></div>
+                        <div><dt>Direction</dt><dd id="rDir">-</dd></div>
+                        <div><dt>Depth</dt><dd id="rDepth">-</dd></div>
                     </dl>
                 </section>
                 </div>
@@ -258,7 +258,7 @@
                         <path id="playIcon" d="M7 4l13 8-13 8z"/>
                     </svg>
                 </button>
-                <button class="step" id="back" aria-label="Back 1 hour">−1 h</button>
+                <button class="step" id="back" aria-label="Back 1 hour">-1 h</button>
                 <button class="step" id="fwd" aria-label="Forward 1 hour">+1 h</button>
                 <label class="rate">Speed
                     <select id="rate">
