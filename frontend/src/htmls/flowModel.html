@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="/src_frontend/styles/tabControler.css">
     <link rel="stylesheet" href="/src_frontend/styles/flowPreparation.css">
     <link rel="stylesheet" href="/src_frontend/styles/mapConfiguration.css">
+    <link rel="stylesheet" href="/src_frontend/styles/flowCalibration.css">
 </head>
 <body>
     <div class="wrapper">
@@ -24,6 +25,7 @@
                 <div class="tabs-list">
                     <button class="tab-btn" data-tab="settings-tab">Settings</button>
                     <button class="tab-btn" data-tab="model-run-tab">Model Execution</button>
+                    <button class="tab-btn" data-tab="calibration-tab">Calibration</button>
                 </div>
             </div>
             <div class="tabs-content">
@@ -360,12 +362,231 @@
                         </div>
                     </div>
                 </div>
+                <!-- Tab 3: Calibration -->
+                <div class="tabpanel main-panel" data-panel="calibration-tab">
+                    <div class="grid">
+                        <div class="tile cal-span-4"><h3>1. Observed Discharge</h3>
+                            <div class="cal-form cols-2">
+                                <div class="cal-field">
+                                    <label for="cal-time-col">Time column</label>
+                                    <input type="text" id="cal-time-col" value="Time">
+                                </div>
+                                <div class="cal-field">
+                                    <label for="cal-value-col">Discharge column</label>
+                                    <input type="text" id="cal-value-col" placeholder="auto">
+                                </div>
+                                <div class="cal-field wide">
+                                    <label for="cal-exclude">Excluded periods, one per line (e.g. ice)</label>
+                                    <textarea id="cal-exclude" placeholder="2021-01-01, 2021-03-31"></textarea>
+                                </div>
+                            </div>
+                            <div class="cal-actions">
+                                <div class="cal-file">
+                                    <label class="cal-btn" for="cal-obs-file">Upload File (*.csv)</label>
+                                    <input type="file" id="cal-obs-file" accept=".csv">
+                                </div>
+                            </div>
+                            <p class="cal-note" id="cal-obs-info">No observations loaded.</p>
+                        </div>
+                        <div class="tile cal-span-4"><h3>2. Gauge</h3>
+                            <div class="cal-form">
+                                <div class="cal-field span-2">
+                                    <label for="cal-gauge-lat">Location (latitude, longitude °)</label>
+                                    <div class="cal-pair">
+                                        <input type="text" id="cal-gauge-lat" placeholder="Latitude">
+                                        <input type="text" id="cal-gauge-lon" placeholder="Longitude">
+                                    </div>
+                                </div>
+                                <div class="cal-field">
+                                    <label for="cal-gauge-area">Catchment area (km²)</label>
+                                    <input type="text" id="cal-gauge-area" placeholder="optional">
+                                </div>
+                                <div class="cal-field">
+                                    <label for="cal-gauge-radius">Search radius (cells)</label>
+                                    <input type="text" id="cal-gauge-radius" value="3">
+                                </div>
+                            </div>
+                            <div id="cal-gauge-map" class="cal-map"></div>
+                            <p class="cal-note cal-map-hint">Click the map to place the gauge, or click a river cell (blue dot) to take exactly that cell.<br>Hover a cell to see its upstream area.</p>
+                            <div class="cal-actions">
+                                <button type="button" class="cal-btn" id="cal-gauge-btn">Snap Gauge to River</button>
+                                <button type="button" class="cal-btn secondary" id="cal-river-reload-btn">Reload River Network</button>
+                            </div>
+                            <p class="cal-note" id="cal-gauge-info">Gauge not set.</p>
+                        </div>
+                        <div class="tile cal-span-8"><h3>3. Periods and Objective</h3>
+                            <div class="cal-form">
+                                <div class="cal-field">
+                                    <label for="cal-warmup-start">Warm-up start</label>
+                                    <input type="text" class="date" id="cal-warmup-start" placeholder="YYYY-mm-dd">
+                                </div>
+                                <div class="cal-field">
+                                    <label for="cal-start">Calibration start</label>
+                                    <input type="text" class="date" id="cal-start" placeholder="YYYY-mm-dd">
+                                </div>
+                                <div class="cal-field">
+                                    <label for="cal-end">Calibration end</label>
+                                    <input type="text" class="date" id="cal-end" placeholder="YYYY-mm-dd">
+                                </div>
+                                <div class="cal-field">
+                                    <label for="cal-objective">Objective</label>
+                                    <select id="cal-objective">
+                                        <option value="KGE" selected>Maximize KGE</option>
+                                        <option value="NSE">Maximize NSE</option>
+                                        <option value="logNSE">Maximize log-NSE (low flows)</option>
+                                        <option value="PBIAS">Minimize |PBIAS|</option>
+                                    </select>
+                                </div>
+                                <div class="cal-field">
+                                    <label for="cal-freq">Compare</label>
+                                    <select id="cal-freq">
+                                        <option value="D" selected>Daily means</option>
+                                        <option value="">Model time step</option>
+                                    </select>
+                                </div>
+                                <div class="cal-field">
+                                    <label for="cal-samples">Nr. samples</label>
+                                    <input type="text" id="cal-samples" value="60">
+                                </div>
+                                <div class="cal-field">
+                                    <label for="cal-parallel">Parallel runs</label>
+                                    <input type="text" id="cal-parallel" value="2">
+                                </div>
+                                <div class="cal-field">
+                                    <label for="cal-seed">Seed</label>
+                                    <input type="text" id="cal-seed" value="42">
+                                </div>
+                            </div>
+                        </div>
+                        <div class="tile cal-span-8"><h3>4. Calibration Parameters</h3>
+                            <div class="cal-actions" style="margin-top: 0;">
+                                <button type="button" class="cal-btn secondary" id="cal-load-params-btn">Get Model Parameters</button>
+                                <div class="cal-combo">
+                                    <input type="text" id="cal-new-param" autocomplete="off" placeholder="Key, lower, upper   (Key | Key_factor | Key[i] | forcing:Key_factor)">
+                                    <ul class="cal-suggest" id="cal-param-suggest" hidden></ul>
+                                </div>
+                                <button type="button" class="cal-btn" id="cal-add-param-btn">Add Parameter</button>
+                                <button type="button" class="cal-btn secondary" id="cal-reset-params-btn">Reset to Defaults</button>
+                            </div>
+                            <div class="cal-table-wrap">
+                                <table class="cal-table" id="cal-param-table">
+                                    <thead><tr><th>Use</th><th>Parameter</th><th>Lower</th><th>Upper</th><th>Scale</th><th></th></tr></thead>
+                                    <tbody></tbody>
+                                </table>
+                            </div>
+                        </div>
+                        <div class="tile cal-span-3"><h3>5. Run</h3>
+                            <div class="cal-form">
+                                <div class="cal-field">
+                                    <label for="cal-opt-mode">Optimization method</label>
+                                    <select id="cal-opt-mode">
+                                        <option value="direct" selected>TPE on Wflow</option>
+                                        <option value="surrogate">Gaussian Process + TPE</option>
+                                    </select>
+                                </div>
+                                <div class="cal-field">
+                                    <label for="cal-opt-trials">Nr. trials</label>
+                                    <input type="text" id="cal-opt-trials" value="100">
+                                </div>
+                            </div>
+                            <div class="cal-actions stretch">
+                                <button type="button" class="cal-btn" id="cal-start-btn">Start Calibration (LHS)</button>
+                                <button type="button" class="cal-btn" id="cal-opt-btn">Start Optimization</button>
+                                <button type="button" class="cal-btn danger" id="cal-stop-btn">Stop</button>
+                            </div>
+                            <div class="cal-progress">
+                                <progress id="cal-progress" max="100" value="0"></progress>
+                                <span id="cal-status">Idle.</span>
+                            </div>
+                        </div>
+                        <div class="tile cal-span-2"><h3>6. Results</h3>
+                            <div class="cal-actions stretch" style="margin-top: 0;">
+                                <button type="button" class="cal-btn secondary" id="cal-results-btn">Load Results</button>
+                            </div>
+                            <p class="cal-note" id="cal-best-info">No results loaded.</p>
+                            <p class="cal-note">Click a run in the table below to plot its hydrograph and select it for validation.</p>
+                        </div>
+                        <div class="tile cal-span-3"><h3>7. Validation and Save</h3>
+                            <div class="cal-form">
+                                <div class="cal-field">
+                                    <label for="cal-spinup-start">Spin-up start</label>
+                                    <input type="text" class="date" id="cal-spinup-start" placeholder="YYYY-mm-dd">
+                                </div>
+                                <div class="cal-field">
+                                    <label for="cal-valid-start">Validation start</label>
+                                    <input type="text" class="date" id="cal-valid-start" placeholder="YYYY-mm-dd">
+                                </div>
+                                <div class="cal-field">
+                                    <label for="cal-valid-end">Validation end</label>
+                                    <input type="text" class="date" id="cal-valid-end" placeholder="YYYY-mm-dd">
+                                </div>
+                            </div>
+                            <div class="cal-actions stretch">
+                                <button type="button" class="cal-btn" id="cal-validate-btn">Validate Selected Set</button>
+                                <button type="button" class="cal-btn" id="cal-save-btn">Save Calibrated Parameters</button>
+                            </div>
+                            <p class="cal-note" id="cal-valid-info">Selected set: none (click a row in the results table).</p>
+                        </div>
+                        <div class="tile cal-span-8"><h3>8. Before / After Calibration</h3>
+                            <div class="cal-form">
+                                <div class="cal-field">
+                                    <label for="cal-cmp-source">Parameter set</label>
+                                    <select id="cal-cmp-source">
+                                        <option value="selected" selected>Selected run (table)</option>
+                                        <option value="optimization">Best of last optimization</option>
+                                        <option value="saved">Saved calibration</option>
+                                    </select>
+                                </div>
+                                <div class="cal-field">
+                                    <label for="cal-cmp-spinup">Spin-up start</label>
+                                    <input type="text" class="date" id="cal-cmp-spinup" placeholder="YYYY-mm-dd">
+                                </div>
+                                <div class="cal-field">
+                                    <label for="cal-cmp-start">Period start</label>
+                                    <input type="text" class="date" id="cal-cmp-start" placeholder="YYYY-mm-dd">
+                                </div>
+                                <div class="cal-field">
+                                    <label for="cal-cmp-end">Period end</label>
+                                    <input type="text" class="date" id="cal-cmp-end" placeholder="YYYY-mm-dd">
+                                </div>
+                                <div class="cal-field">
+                                    <label for="cal-cmp-plot">Plot</label>
+                                    <select id="cal-cmp-plot">
+                                        <option value="hydrograph" selected>Hydrograph</option>
+                                        <option value="residual">Residuals (simulated - observed)</option>
+                                        <option value="scatter">Scatter (simulated vs observed)</option>
+                                        <option value="fdc">Flow duration curve</option>
+                                        <option value="monthly">Mean monthly flow</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="cal-actions">
+                                <button type="button" class="cal-btn" id="cal-cmp-run-btn">Run Comparison</button>
+                                <button type="button" class="cal-btn secondary" id="cal-cmp-load-btn">Load Last Comparison</button>
+                            </div>
+                            <p class="cal-note" id="cal-cmp-info">Runs the model before calibration and with the chosen set over the same period (two Wflow runs). The validation dates of step 7 are used for the validation metrics.</p>
+                            <div class="cal-compare">
+                                <div id="cal-cmp-plot-div"></div>
+                                <div class="cal-table-wrap cal-cmp-metrics">
+                                    <table class="cal-table" id="cal-cmp-table"></table>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="tile cal-span-8"><h3>Hydrograph and Runs</h3>
+                            <div id="cal-hydrograph"></div>
+                            <div class="cal-table-wrap">
+                                <table class="cal-table" id="cal-results-table"></table>
+                            </div>
+                        </div>
+                    </div>
+                </div>
             </div>
         </section>
     </div>
     <script src="https://unpkg.com/leaflet@1.7.1/dist/leaflet.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/flatpickr@4.6.13/dist/flatpickr.min.js"></script>
     <script src="/src_frontend/services/datePickers.js"></script>
+    <script src="https://cdn.plot.ly/plotly-2.26.1.min.js"></script>
     <script type="module" src="/src_frontend/services/flowModel.js"></script>
 </body>
 </html>

@@ -17,8 +17,8 @@ for _p in (backend_dir, app_dir):
 # Import internally backend modules
 from config import SOURCE_BACKEND, SOURCE_FRONTEND, lifespan, IS_PROD, ALLOWED_HOSTS
 from services import hyd_router, process_router, project_router, route_page, data_router, flow_router, \
-    grid_router, sim_router, calibration_router, waq_router, \
-    movement_router, dashboard_router, wflow3D_router, auth_router, security, functions
+    grid_router, sim_router, calibration_router, waq_router, movement_router, dashboard_router, \
+    wflow_calibration_router, wflow3D_router, auth_router, security, functions
 
 app = FastAPI(lifespan=lifespan,
     # Auto-generated API docs (/docs) only in development
@@ -42,7 +42,7 @@ for router in public_routers:
 # (Routes that already declare `user=Depends(functions.basic_auth)` are not checked twice: FastAPI caches dependencies per request.)
 protected_routers = [project_router.router, data_router.router, grid_router.router, hyd_router.router, process_router.router,
     sim_router.router, waq_router.router, flow_router.router, calibration_router.router, movement_router.router,
-    dashboard_router.router, wflow3D_router.router]
+    dashboard_router.router, wflow3D_router.router, wflow_calibration_router.router]
 for router in protected_routers:
     app.include_router(router, dependencies=[Depends(functions.basic_auth)])
 
