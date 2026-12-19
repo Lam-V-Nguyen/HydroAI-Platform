@@ -1,4 +1,4 @@
-import os, pickle, json, threading, requests, ast, rasterio, time, asyncio, io, csv, uuid
+import os, pickle, json, threading, requests, ast, rasterio, time, asyncio, io, csv, uuid, math
 from io import BytesIO
 from functools import partial
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -733,7 +733,12 @@ async def wflow_model(request: Request, user=Depends(functions.basic_auth)):
                 lulc_fn, lulc_mapping, lai_fn = 'corine', 'corine_mapping', 'lai_corine'
                 strord_path = os.path.normpath(os.path.join(flow_dir, 'hydro', "strord.tif"))
                 with rasterio.open(strord_path) as strord_src:
-                    resolution, src_crs = int(abs(strord_src.transform.a)), strord_src.crs
+                    terrain_res, src_crs = abs(strord_src.transform.a), strord_src.crs
+                # Model grid: a whole multiple of the DEM cell, at least WFLOW_MIN_RES (projected CRS only);
+                # an explicit 'resolution' from the form wins
+                if body.get('resolution'): resolution = float(body.get('resolution'))
+                elif src_crs.is_geographic: resolution = terrain_res
+                else: resolution = terrain_res * max(1, math.ceil(constants.WFLOW_MIN_RES / terrain_res))
                 soil_layers = [50, 100, 150, 300, 400, 600]
                 _start_job(key_process, partial(flow_functions.wflow_run, user=user),
                     (project_name, processes, key_process, flow_name, wflow_model, df, src_crs,

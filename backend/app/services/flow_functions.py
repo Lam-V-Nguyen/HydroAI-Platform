@@ -805,6 +805,13 @@ def prepare_hydromt(project_name, flow_name, model_folder, start, end, step, tim
         logger.info(f"Setup land use configuration.")
         model = wflow_config.model_landuse(model, lulc_function, lulc_mapping_fn, lai_fn)
         # Setup forcing
+        size = wflow_config.forcing_size_gb(model, configs['time']['starttime'], configs['time']['endtime'], step)
+        if size is not None:
+            logger.info(f"Forcing size: {size:.1f} GB per variable.")
+            if size > constants.WFLOW_MAX_FORCING_GB:
+                raise MemoryError(
+                    f"The forcing would need {size:.0f} GB per variable (limit {constants.WFLOW_MAX_FORCING_GB} GB). "
+                    "Use a coarser model resolution, a shorter period or a longer time step (e.g. daily).")
         logger.info(f"Setup weather forcing.")
         model = wflow_config.model_forcing(model)
         # === Constant parameters ===
@@ -891,7 +898,7 @@ def run_hydromt(project_name: str, flow_name:str, model_folder:str, log_path:str
     if error is not None: raise error
 
 def wflow_run(project_name:str, processes:dict, process_key:str, flow_name:str, model_folder:str, df:pd.DataFrame, 
-    crs:str, start:str, end:str, step:int, time_zone:str, data_lib:list, resolution:int, soil_layers:list, 
+    crs:str, start:str, end:str, step:int, time_zone:str, data_lib:list, resolution:float, soil_layers:list, 
     params_input:dict, params_output:dict, lulc_function:str, lulc_mapping_fn:str, lai_fn:str, log_file:str, 
     uparea:float=10.0, user: str = ""):
     # lulc_function, lulc_mapping_fn, lai_fn = 'esa_worldcover', 'esa_worldcover_mapping', 'lai_esa'

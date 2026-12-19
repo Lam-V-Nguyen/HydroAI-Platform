@@ -198,9 +198,10 @@ async def wflow_calib_validate(request: Request, user=Depends(functions.basic_au
         obs, _ = wc.qc_discharge(wc.load_observations(s["observed"]), exclude=s.get("exclude"))
         def run():
             with cpu_slots.job(user, "wflow-validation", project_name):
+                log = os.path.join(wc.cal_dir(model_dir), "validation.log")
                 return wc.run_and_evaluate(model_dir, os.path.join(wc.cal_dir(model_dir), "validation"), params, s["gauge"], obs,
                     body["validStart"], body["validEnd"], user, "wflow validation", spinup_start=body.get("spinupStart"),
-                    freq=s.get("freq", "D"), log_path=os.path.join(wc.cal_dir(model_dir), "validation.log"))
+                    freq=s.get("freq", "D"), log_path=log, opts=wc.run_options(model_dir, s, log))
         return JSONResponse(_clean(await run_in_threadpool(run)))
     except Exception as e: functions.error("/wflow_calib_validate", e)
 

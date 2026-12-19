@@ -188,6 +188,8 @@ WATER_TEMP_MIN = 0.5    # °C: floor of the estimated stream temperature (melt w
 
 
 # Flow
+WFLOW_MIN_RES = 100        # m - Wflow model grid is never finer than this (DEM is upscaled with 'ihu')
+WFLOW_MAX_FORCING_GB = 8   # stop before HydroMT tries to build a forcing larger than this (per variable)
 VIEW_DIR, FORMAT, LAYER_SEP, M_PER_DEG = "viewer", 1, "__layer", 111_320.0
 LDD_NAMES = ["local_drain_direction", "wflow_ldd", "ldd"]
 # PCRaster LDD: 1 SW 2 S 3 SE 4 W 5 pit 6 E 7 NW 8 N 9 NE

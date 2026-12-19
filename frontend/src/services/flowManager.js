@@ -871,12 +871,12 @@ function weatherManager() {
         } catch (error) { alert(error.message); return; }
     });
     obj.cancelWeatherBtn.addEventListener('click', async () => {
-        if (!confirm('Cancel the ERA5 download?')) return;
+        if (!confirm('Cancel the download?')) return;
         obj.cancelWeatherBtn.disabled = true; obj.cancelWeatherBtn.textContent = 'Cancelling...';
         try {
             const res = await jsonLoader('cancel_download_era5', { projectName: currentProject, key: keyChecker });
             if (res.status === 'idle') setFlowRunning(false); 
-            obj.cancelWeatherBtn.style.display = 'none'; alert('ERA5 download cancelled.');
+            obj.cancelWeatherBtn.style.display = 'none'; alert('Download cancelled.');
         } catch (error) { obj.cancelWeatherBtn.disabled = false; alert(error.message || error); }
     });
 }

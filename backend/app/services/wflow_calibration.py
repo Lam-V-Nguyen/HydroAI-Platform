@@ -36,9 +36,12 @@ RIVER_VARS = ("river_mask", "wflow_river", "river_location__mask")
 METRICS = ("KGE", "NSE", "logNSE", "PBIAS")
 DIRECTION = {"KGE": "maximize", "NSE": "maximize", "logNSE": "maximize", "PBIAS": "minimize"}   # PBIAS -> |PBIAS|
 STOP_FILE, RESULTS_FILE, SUMMARY_FILE = "stop.flag", "results_all.csv", "calibration_summary.csv"
+DAY = 86400
+# Forcing Wflow reads as mm per time step (summed when aggregated); every other forcing variable is averaged.
+SUM_FORCING = ("atmosphere_water__precipitation_volume_flux", "land_surface_water__potential_evaporation_volume_flux")
 
 
-# ============================================================ paths and config
+# paths and config
 def cal_dir(model_dir: str) -> str:
     return os.path.join(model_dir, CAL_DIR)
 
@@ -72,8 +75,72 @@ def _input_dir(model_dir: str, cfg: dict) -> str:
     """Directory Wflow resolves [input] paths against (dir_input relative to the TOML, default: the TOML folder)."""
     return os.path.normpath(os.path.join(model_dir, cfg.get("dir_input", ".")))
 
+# run time step (e.g. daily runs of an hourly model)
+def model_step(cfg: dict) -> int:
+    """Time step (s) of a configuration."""
+    return int((cfg.get("time") or {}).get("timestepsecs", DAY))
 
-# ============================================================ 1. observations
+def run_step(settings: dict, base_cfg: dict) -> int:
+    """Time step of the calibration runs: settings['timestep'] = 'day' | 'hour' | '' (model step).
+    Parameters need no change: Wflow.jl v1 reads rates such as the degree-day factor or KsatVer per day."""
+    native = model_step(base_cfg)
+    step = {"day": DAY, "hour": 3600}.get(str(settings.get("timestep") or "").lower(), native)
+    if step < native or step % native:
+        raise ValueError(f"Runs at {step} s are not possible with the {native} s model forcing.")
+    return step
+
+def _forcing_vars(cfg: dict) -> dict:
+    """[input.forcing]: standard name -> NetCDF variable name."""
+    out = {}
+    for key, e in ((cfg.get("input") or {}).get("forcing") or {}).items():
+        name = e if isinstance(e, str) else (e or {}).get("netcdf_variable_name")
+        if name: out[key] = name
+    return out
+
+def aggregated_forcing(model_dir: str, base_cfg: dict, step: int, log_path: str | None = None) -> str:
+    """Forcing at `step` s built from the model forcing: precipitation and potential evaporation summed
+    (mm per step), the other variables averaged. Each value is labelled with the END of its interval
+    (closed right), as in the model forcing and the Wflow clock; incomplete intervals are dropped.
+    Cached as calibration/forcing_<step>s.nc, rebuilt when the model forcing is newer."""
+    src = os.path.join(_input_dir(model_dir, base_cfg), (base_cfg.get("input") or {}).get("path_forcing", ""))
+    if not os.path.isfile(src): raise FileNotFoundError(f"Model forcing not found: {src}")
+    dst = os.path.join(cal_dir(model_dir), f"forcing_{step}s.nc")
+    if os.path.isfile(dst) and os.path.getmtime(dst) >= os.path.getmtime(src): return dst
+    n_per = step // model_step(base_cfg)
+    sums = set(v for k, v in _forcing_vars(base_cfg).items() if k in SUM_FORCING)
+    os.makedirs(cal_dir(model_dir), exist_ok=True)
+    tmp = dst + ".part"
+    with xr.open_dataset(src, chunks={"time": n_per * 31}) as ds:
+        tvars = [v for v in ds.data_vars if "time" in ds[v].dims]
+        rs = dict(time=f"{step}s", label="right", closed="right")
+        parts = [ds[[v for v in tvars if v in sums]].resample(**rs).sum(min_count=1),
+                 ds[[v for v in tvars if v not in sums]].resample(**rs).mean(),
+                 ds[[v for v in ds.data_vars if v not in tvars]]]
+        count = ds["time"].resample(**rs).count()
+        out = xr.merge(parts).sel(time=count["time"][count == n_per])
+        out.attrs = {**ds.attrs, "aggregation": f"{step} s: sum of {sorted(sums)}, mean of the others (label = interval end)"}
+        enc = {v: {"zlib": True, "complevel": 3, "dtype": "float32"} for v in tvars}
+        enc["time"] = {k: ds["time"].encoding[k] for k in ("units", "calendar") if k in ds["time"].encoding}
+        out.to_netcdf(tmp, encoding=enc)
+    os.replace(tmp, dst)
+    if log_path:
+        functions.append_log(log_path, f"Forcing aggregated to {step} s: {os.path.basename(dst)} "
+            f"({out.sizes['time']} steps, summed: {', '.join(sorted(sums)) or 'none'}).")
+    return dst
+
+def run_options(model_dir: str, settings: dict, log_path: str | None = None) -> dict:
+    """Keyword arguments of trial_config for the chosen run step ({} = model step and forcing)."""
+    base = original_config(model_dir)
+    step = run_step(settings, base)
+    if step == model_step(base): return {}
+    return {"step": step, "forcing": aggregated_forcing(model_dir, base, step, log_path)}
+
+def compare_freq(sim: pd.Series, freq: str | None) -> str | None:
+    """Comparison step: `freq`, or daily means when the runs themselves are daily (hourly observations)."""
+    if freq: return freq
+    return "D" if len(sim) > 1 and sim.index[1] - sim.index[0] >= pd.Timedelta(days=1) else None
+
+# 1. observations
 def load_observations(source, time_col: str = "Time", value_col: str | None = None) -> pd.Series:
     """Observed discharge (m3/s) as a Series with a UTC DatetimeIndex. `source` = CSV path or DataFrame.
     value_col None -> first numeric column other than time_col. Naive times are taken as UTC."""
@@ -111,7 +178,7 @@ def qc_discharge(s: pd.Series, max_flat_steps: int = 72, flat_tol: float = 1e-6,
     return s[ok], removed
 
 
-# ============================================================ 2. gauge location
+# 2. gauge location
 def _first_var(ds, names):
     return next((n for n in names if n in ds.variables), None)
 
@@ -204,7 +271,7 @@ def observed_mean(settings: dict) -> float | None:
     return float(obs.mean()) if obs.notna().any() else None
 
 
-# ============================================================ 3. parameters
+# 3. parameters
 _NAME = re.compile(r"^(?:(static|forcing|cyclic):)?([A-Za-z0-9_]+?)(_factor)?(?:\[(\d+)\])?$")
 
 def param_target(name: str) -> tuple[str, str, str, int | None]:
@@ -285,18 +352,24 @@ def apply_param(cfg: dict, name: str, value: float) -> None:
     inp[key] = e
 
 
-# ============================================================ 4. run configuration and solver
+# 4. run configuration and solver
 def trial_config(base_cfg: dict, model_dir: str, run_dir: str, params: dict, gauge: dict,
-    start: str, end: str, state_in: str | None = None, state_out: str | None = None) -> dict:
+    start: str, end: str, state_in: str | None = None, state_out: str | None = None,
+    step: int | None = None, forcing: str | None = None) -> dict:
     """TOML of one run: parameters applied, period set, only the gauge discharge written (CSV).
-    Model maps are read from the model folder (absolute dir_input): nothing is copied."""
+    Model maps are read from the model folder (absolute dir_input): nothing is copied.
+    step / forcing (from run_options): other time step and the forcing aggregated to it."""
     cfg = copy.deepcopy(base_cfg)
     cfg["dir_input"] = _posix(_input_dir(model_dir, base_cfg))
     cfg["dir_output"] = _posix(run_dir)
     for name, v in params.items(): apply_param(cfg, name, v)
     t = cfg.setdefault("time", {})
-    t["starttime"] = datetime.fromisoformat(str(start)[:19])
-    t["endtime"] = datetime.fromisoformat(str(end)[:19])
+    t0, t1 = pd.Timestamp(str(start)[:19]), pd.Timestamp(str(end)[:19])
+    if step:
+        t["timestepsecs"] = int(step)
+        if step % DAY == 0: t0, t1 = t0.floor("D"), t1.floor("D")     # daily forcing is labelled at 00:00 UTC
+    if forcing: cfg.setdefault("input", {})["path_forcing"] = _posix(forcing)
+    t["starttime"], t["endtime"] = t0.to_pydatetime(), t1.to_pydatetime()
     model, state = cfg.setdefault("model", {}), cfg.setdefault("state", {})
     model["cold_start__flag"] = state_in is None
     if state_in: state["path_input"] = _posix(state_in)
@@ -341,10 +414,13 @@ def read_simulated(run_dir: str) -> pd.Series:
     qcol = next((c for c in df.columns if c == Q_HEADER or c.startswith(Q_HEADER + "_")), df.columns[1])
     t = pd.to_datetime(df[tcol], errors="coerce")
     t = t.dt.tz_localize("UTC") if t.dt.tz is None else t.dt.tz_convert("UTC")
+    run_toml = os.path.join(run_dir, TOML_NAME)
+    step = model_step(read_config(run_dir)) if os.path.isfile(run_toml) else 0
+    if step >= DAY: t = t - pd.Timedelta(seconds=step)     # Wflow labels the step mean with its END: use the start
     return pd.Series(pd.to_numeric(df[qcol], errors="coerce").to_numpy(float), index=t, name="Q_sim")
 
 
-# ============================================================ 5. metrics
+# 5. metrics
 def kge(sim, obs) -> float:
     """Kling-Gupta efficiency (Gupta et al., 2009): 1 - sqrt((r-1)^2 + (alpha-1)^2 + (beta-1)^2)."""
     if len(obs) < 3 or np.std(obs) == 0 or np.mean(obs) == 0: return np.nan
@@ -370,6 +446,7 @@ def evaluate(sim: pd.Series, obs: pd.Series, start=None, end=None, freq: str | N
         sim, obs = sim[sim.index >= pd.Timestamp(start, tz="UTC")], obs[obs.index >= pd.Timestamp(start, tz="UTC")]
     if end is not None:
         sim, obs = sim[sim.index <= pd.Timestamp(end, tz="UTC")], obs[obs.index <= pd.Timestamp(end, tz="UTC")]
+    freq = compare_freq(sim, freq)
     if freq:
         sim, obs = sim.resample(freq).mean(), obs.resample(freq).mean()
     df = pd.concat([sim.rename("sim"), obs.rename("obs")], axis=1, join="inner").dropna()
@@ -383,9 +460,9 @@ def objective_value(metrics: dict, objective: str) -> float:
     return abs(v) if objective == "PBIAS" and np.isfinite(v) else v
 
 
-# ============================================================ 6. warm-up and single evaluation
+# 6. warm-up and single evaluation
 def run_warmup(model_dir: str, gauge: dict, warmup_start: str, calib_start: str, user: str,
-    params: dict | None = None, log_path: str | None = None) -> str:
+    params: dict | None = None, log_path: str | None = None, opts: dict | None = None) -> str:
     """One cold-start run from warmup_start to calib_start; its end state starts every trial.
     Returns the path of the state file (calibration/warmup/outstates.nc)."""
     base = original_config(model_dir)
@@ -393,8 +470,8 @@ def run_warmup(model_dir: str, gauge: dict, warmup_start: str, calib_start: str,
     shutil.rmtree(run_dir, ignore_errors=True); os.makedirs(run_dir)
     state_out = os.path.join(run_dir, "outstates.nc")
     toml = os.path.join(run_dir, TOML_NAME)
-    write_config(trial_config(base, model_dir, run_dir, params or {}, gauge, warmup_start, calib_start,
-        state_out=state_out), toml)
+    write_config(trial_config(base, model_dir, run_dir, params or {}, 
+        gauge, warmup_start, calib_start, state_out=state_out, **(opts or {})), toml)
     code = run_wflow(toml, user, "wflow warm-up", log_path)
     if code != 0 or not os.path.isfile(state_out):
         raise RuntimeError(f"Warm-up run failed (exit code {code}). See the log.")
@@ -402,14 +479,14 @@ def run_warmup(model_dir: str, gauge: dict, warmup_start: str, calib_start: str,
 
 def run_and_evaluate(model_dir: str, run_dir: str, params: dict, gauge: dict, obs: pd.Series,
     start: str, end: str, user: str, label: str, state_in: str | None = None, spinup_start: str | None = None,
-    freq: str | None = "D", log_path: str | None = None, stop_file: str | None = None) -> dict:
+    freq: str | None = "D", log_path: str | None = None, stop_file: str | None = None, opts: dict | None = None) -> dict:
     """One Wflow run + metrics. Without state_in a cold start from spinup_start (or start) is used and the
     metrics cover start..end only (validation)."""
     base = original_config(model_dir)
     shutil.rmtree(run_dir, ignore_errors=True); os.makedirs(run_dir)
     toml = os.path.join(run_dir, TOML_NAME)
     write_config(trial_config(base, model_dir, run_dir, params, gauge,
-        start if state_in else (spinup_start or start), end, state_in=state_in), toml)
+        start if state_in else (spinup_start or start), end, state_in=state_in, **(opts or {})), toml)
     code = run_wflow(toml, user, label, log_path, stop_file)
     if code == -1: return {"status": "stopped"}
     if code != 0: return {"status": "failed", "code": code}
@@ -417,7 +494,7 @@ def run_and_evaluate(model_dir: str, run_dir: str, params: dict, gauge: dict, ob
     return {"status": "ok", **m}
 
 
-# ============================================================ 7. batch (Latin hypercube)
+# 7. batch (Latin hypercube)
 def _write_parameters(directory: str, params: dict) -> None:
     with open(os.path.join(directory, "parameters.json"), "w", encoding="utf-8") as f:
         json.dump(params, f, indent=2)
@@ -449,8 +526,11 @@ def run_calibration(processes: dict, key: str, model_dir: str, user: str, settin
             f"({removed['reason'].value_counts().to_dict() if len(removed) else {}}).")
         removed.to_csv(os.path.join(directory, "observations_removed.csv"), index=False)
         gauge = settings["gauge"]
+        cf._set_state(processes, key, "Preparing the forcing ...", 0.5)
+        opts = run_options(model_dir, settings, log_path)
+        fc(log_path, f"Run time step: {opts.get('step') or model_step(base)} s.")
         cf._set_state(processes, key, "Warm-up run ...", 1.0)
-        state = run_warmup(model_dir, gauge, settings["warmup_start"], settings["calib_start"], user, log_path=log_path)
+        state = run_warmup(model_dir, gauge, settings["warmup_start"], settings["calib_start"], user, log_path=log_path, opts=opts)
         samples = cf._generate_lhs_samples(params, int(settings.get("n_samples", 60)), int(settings.get("seed", 42)))
         samples.index.name = "id"; samples.to_csv(os.path.join(directory, "samples.csv"))
         _write_parameters(directory, params)
@@ -461,7 +541,7 @@ def run_calibration(processes: dict, key: str, model_dir: str, user: str, settin
         def one(i, row):
             return i, row.to_dict(), run_and_evaluate(model_dir, os.path.join(runs_dir, str(i)), row.to_dict(),
                 gauge, obs, settings["calib_start"], settings["calib_end"], user, f"wflow calibration {i}",
-                state_in=state, freq=settings.get("freq", "D"), log_path=log_path, stop_file=stop_file)
+                state_in=state, freq=settings.get("freq", "D"), log_path=log_path, stop_file=stop_file, opts=opts)
 
         with ThreadPoolExecutor(max_workers=max(1, int(settings.get("parallel", 1)))) as pool:
             futures = [pool.submit(one, i, r) for i, r in samples.iterrows()]
@@ -494,7 +574,7 @@ def run_calibration(processes: dict, key: str, model_dir: str, user: str, settin
         cf._set_state(processes, key, f"Calibration failed: {e}", status="failed")
 
 
-# ============================================================ 8. optimisation
+# 8. optimisation
 def optimize_direct(processes: dict, key: str, model_dir: str, user: str, settings: dict, n_trials: int = 100,
     warm_start: int = 5) -> None:
     """TPE (Optuna) on Wflow itself: each trial is one Wflow run (affordable: minutes per run).
@@ -512,6 +592,9 @@ def optimize_direct(processes: dict, key: str, model_dir: str, user: str, settin
         if errors: raise ValueError("; ".join(errors))
         objective = settings.get("objective", "KGE")
         obs, _ = qc_discharge(load_observations(settings["observed"]), exclude=settings.get("exclude"))
+        opts = run_options(model_dir, settings, log_path)
+        if model_step(read_config(os.path.join(directory, "warmup"))) != (opts.get("step") or model_step(original_config(model_dir))):
+            raise ValueError("The warm state was made with another run time step: run the calibration batch again.")
         study = optuna.create_study(direction=DIRECTION[objective], sampler=optuna.samplers.TPESampler(seed=42),
             study_name="wflow_calibration")
         res_path = os.path.join(directory, RESULTS_FILE)
@@ -534,7 +617,7 @@ def optimize_direct(processes: dict, key: str, model_dir: str, user: str, settin
             res = run_and_evaluate(model_dir, os.path.join(directory, "optuna_runs", str(trial.number)), p, gauge=settings["gauge"],
                 obs=obs, start=settings["calib_start"], end=settings["calib_end"], user=user,
                 label=f"wflow optimisation {trial.number}", state_in=state, freq=settings.get("freq", "D"),
-                log_path=log_path, stop_file=stop_file)
+                log_path=log_path, stop_file=stop_file, opts=opts)
             if res["status"] != "ok": raise optuna.TrialPruned()
             for m in METRICS: trial.set_user_attr(m, res[m])
             v = objective_value(res, objective)
@@ -576,7 +659,7 @@ def optimize_surrogate(processes: dict, key: str, model_dir: str, objective: str
         os.path.join(m, "scaler_X.pkl"), os.path.join(m, "gpr_model.pkl"), os.path.join(directory, "surrogate.log"))
 
 
-# ============================================================ 9. before / after comparison
+# 9. before / after comparison
 def _period_mask(index, start, end):
     m = np.ones(len(index), bool)
     if start: m &= index >= pd.Timestamp(start, tz="UTC")
@@ -601,13 +684,14 @@ def run_comparison(processes: dict, key: str, model_dir: str, user: str, setting
         gauge, freq = settings["gauge"], settings.get("freq", "D") or None
         obs, _ = qc_discharge(load_observations(settings["observed"]), exclude=settings.get("exclude"))
         spin = spinup_start or str((pd.Timestamp(start) - pd.DateOffset(years=1)).date())
+        opts = run_options(model_dir, settings, log_path)
         runs = {"before": {}, "after": params}
         run_dirs = {k: os.path.join(directory, "comparison", k) for k in runs}
 
         def one(label):
             shutil.rmtree(run_dirs[label], ignore_errors=True); os.makedirs(run_dirs[label])
             toml = os.path.join(run_dirs[label], TOML_NAME)
-            write_config(trial_config(base, model_dir, run_dirs[label], runs[label], gauge, spin, end), toml)
+            write_config(trial_config(base, model_dir, run_dirs[label], runs[label], gauge, spin, end, **opts), toml)
             return label, run_wflow(toml, user, f"wflow comparison {label}", log_path, stop_file)
 
         done = 0
@@ -619,9 +703,9 @@ def run_comparison(processes: dict, key: str, model_dir: str, user: str, setting
                 if code != 0: raise RuntimeError(f"The '{label}' run failed (exit code {code}). See comparison.log.")
                 cf._set_state(processes, key, f"{done} of 2 runs finished.", 50.0 * done, history=False)
         sims = {k: read_simulated(run_dirs[k]) for k in runs}
+        freq = compare_freq(sims["after"], freq)
         periods = {"Calibration": (settings.get("calib_start"), settings.get("calib_end")),
-                   "Validation": tuple(valid) if valid and all(valid) else (None, None),
-                   "Whole period": (start, end)}
+            "Validation": tuple(valid) if valid and all(valid) else (None, None), "Whole period": (start, end)}
         metrics = {}
         for name, (p0, p1) in periods.items():
             if not p0 or not p1: continue
@@ -648,7 +732,7 @@ def run_comparison(processes: dict, key: str, model_dir: str, user: str, setting
         cf._set_state(processes, key, f"Comparison failed: {e}", status="failed")
 
 
-# ============================================================ 10. save
+# 10. save
 def save_calibrated(model_dir: str, params: dict, metrics: dict | None = None, note: str = "") -> str:
     """Writes the calibrated values into wflow_sbm.toml (only the parameters: periods and outputs unchanged).
     The first call keeps the original as wflow_sbm.uncalibrated.toml; later calls start again from it,

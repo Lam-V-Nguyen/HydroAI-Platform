@@ -169,7 +169,7 @@ const cal = {
     gaugeRadius: $('cal-gauge-radius'), gaugeBtn: $('cal-gauge-btn'), gaugeInfo: $('cal-gauge-info'),
     warmupStart: $('cal-warmup-start'), start: $('cal-start'), end: $('cal-end'),
     objective: $('cal-objective'), freq: $('cal-freq'), samples: $('cal-samples'),
-    parallel: $('cal-parallel'), seed: $('cal-seed'),
+    parallel: $('cal-parallel'), seed: $('cal-seed'), timestep: $('cal-timestep'),
     loadParamsBtn: $('cal-load-params-btn'), newParam: $('cal-new-param'), paramSuggest: $('cal-param-suggest'),
     addParamBtn: $('cal-add-param-btn'), resetParamsBtn: $('cal-reset-params-btn'), paramTable: $('cal-param-table'),
     startBtn: $('cal-start-btn'), optMode: $('cal-opt-mode'), optTrials: $('cal-opt-trials'),
@@ -266,8 +266,9 @@ function calSettings() {
         throw new Error('Dates must follow: warm-up start < calibration start < calibration end.');
     }
     return {
-        params: calSelectedParams(), objective: cal.objective.value, freq: cal.freq.value,
-        warmup_start: warmup, calib_start: start, calib_end: end, exclude: calExcluded(),
+        params: calSelectedParams(), objective: cal.objective.value, freq: cal.freq.value, 
+        timestep: cal.timestep.value, warmup_start: warmup, calib_start: start, 
+        calib_end: end, exclude: calExcluded(), 
         n_samples: calNumber(cal.samples, 'Nr. Samples', { int: true, min: 2 }),
         parallel: calNumber(cal.parallel, 'Parallel Runs', { int: true, min: 1 }),
         seed: calNumber(cal.seed, 'Seed', { int: true, min: 0 })
