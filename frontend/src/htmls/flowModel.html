@@ -387,6 +387,10 @@
                                 </div>
                             </div>
                             <p class="cal-note" id="cal-obs-info">No observations loaded.</p>
+                            <div class="cal-obs-stats" id="cal-obs-stats" hidden></div>
+                            <div class="cal-table-wrap cal-obs-removed" id="cal-obs-removed-wrap" hidden>
+                                <table class="cal-table" id="cal-obs-removed"></table>
+                            </div>
                         </div>
                         <div class="tile cal-span-4"><h3>2. Gauge</h3>
                             <div class="cal-form">
@@ -438,11 +442,13 @@
                                     </select>
                                 </div>
                                 <div class="cal-field">
-                                    <label for="cal-freq">Compare</label>
-                                    <select id="cal-freq">
+                                    <label for="cal-freq">Compare at</label>
+                                    <select id="cal-freq" title="Time step at which simulated and observed discharge are compared (metrics and plots).">
                                         <option value="D" selected>Daily means</option>
                                         <option value="">Model time step</option>
                                     </select>
+                                </div>
+                                <div class="cal-field">
                                     <label for="cal-timestep">Run step</label>
                                     <select id="cal-timestep" title="Daily runs sum the hourly precipitation and PET and average the temperature (faster calibration). Parameters need no change.">
                                         <option value="" selected>Model time step</option>
@@ -503,6 +509,9 @@
                                 <progress id="cal-progress" max="100" value="0"></progress>
                                 <span id="cal-status">Idle.</span>
                             </div>
+                            <textarea id="cal-log" class="cal-log" readonly
+                                placeholder="The log of the running step (batch, optimization, comparison) appears here.">
+                            </textarea>
                         </div>
                         <div class="tile cal-span-2"><h3>6. Results</h3>
                             <div class="cal-actions stretch" style="margin-top: 0;">

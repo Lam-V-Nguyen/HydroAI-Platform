@@ -55,8 +55,10 @@ def wflow_calib_parameters(request: Request, body: dict = Depends(functions.json
 
 @router.post("/wflow_calib_obs_upload")
 async def wflow_calib_obs_upload(request: Request, projectName: str = Form(...), flowName: str = Form(...),
-    timeCol: str = Form("Time"), valueCol: str = Form(""), file: UploadFile = File(...), user=Depends(functions.basic_auth)):
-    """Observed discharge (CSV: time, discharge in m3/s). Stored as calibration/observed.csv (UTC)."""
+    timeCol: str = Form("Time"), valueCol: str = Form(""), exclude: str = Form("[]"), file: UploadFile = File(...),
+    user=Depends(functions.basic_auth)):
+    """Observed discharge (CSV: time, discharge in m3/s). Stored as calibration/observed.csv (UTC).
+    Returns the overview of wc.observation_summary (statistics + values not used, as periods)."""
     try:
         model_dir, _, err = _model_dir(request, {"projectName": projectName, "flowName": flowName}, user)
         if err: return err
@@ -65,11 +67,40 @@ async def wflow_calib_obs_upload(request: Request, projectName: str = Form(...),
             import io
             s = wc.load_observations(pd.read_csv(io.BytesIO(raw)), timeCol, valueCol or None)
             s.rename("Q_obs").rename_axis("Time").to_csv(os.path.join(wc.cal_dir(model_dir), "observed.csv"))
-            clean, removed = wc.qc_discharge(s)
-            return {"count": int(len(s)), "kept": int(len(clean)), "start": str(s.index.min()), "end": str(s.index.max()),
-                "removed": removed["reason"].value_counts().to_dict()}
-        return JSONResponse({"status": "ok", "content": await run_in_threadpool(_save)})
+            return wc.observation_summary(model_dir, json.loads(exclude or "[]"))
+        return JSONResponse({"status": "ok", "content": _clean(await run_in_threadpool(_save))})
     except Exception as e: functions.error("/wflow_calib_obs_upload", e)
+
+@router.post("/wflow_calib_obs_info")
+def wflow_calib_obs_info(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
+    """Overview of the observations already uploaded (shown again when the scenario is opened)."""
+    try:
+        model_dir, _, err = _model_dir(request, body, user, write=False)
+        if err: return err
+        info = wc.observation_summary(model_dir, body.get("exclude") or None)
+        return JSONResponse({"status": "ok", "content": _clean(info)} if info else {"status": "empty"})
+    except Exception as e: functions.error("/wflow_calib_obs_info", e)
+
+LOGS = {"batch": "calibration.log", "direct": "optimization.log", "surrogate": "surrogate.log",
+    "compare": "comparison.log", "validation": "validation.log"}
+
+@router.post("/wflow_calib_log")
+def wflow_calib_log(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
+    """New lines of the log of a calibration job since `offset` (bytes). offset < 0: only the last -offset bytes."""
+    try:
+        model_dir, _, err = _model_dir(request, body, user, write=False)
+        if err: return err
+        name = LOGS.get(body.get("kind"), "calibration.log")
+        path = os.path.join(wc.cal_dir(model_dir), name)
+        if not os.path.isfile(path): return JSONResponse({"lines": [], "offset": 0, "file": name})
+        size, offset = os.path.getsize(path), int(body.get("offset") or 0)
+        tail = offset < 0
+        offset = max(0, size + offset) if tail else (0 if offset > size else offset)   # smaller file = new job log
+        with open(path, "rb") as f:
+            f.seek(offset); data = f.read(); new_offset = f.tell()
+        if tail and offset > 0 and b"\n" in data: data = data[data.index(b"\n") + 1:]
+        return JSONResponse({"lines": data.decode("utf-8", errors="replace").splitlines(), "offset": new_offset, "file": name})
+    except Exception as e: functions.error("/wflow_calib_log", e)
 
 @router.post("/wflow_calib_gauge")
 def wflow_calib_gauge(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):

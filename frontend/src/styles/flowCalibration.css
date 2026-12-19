@@ -113,3 +113,21 @@
 [data-panel="calibration-tab"] .cal-map { height: 300px; margin-top: 12px; border: 1px solid var(--border); border-radius: 10px; z-index: 0; }
 [data-panel="calibration-tab"] .cal-map-hint { margin-top: 6px; font-size: 12px; }
 [data-panel="calibration-tab"] .leaflet-tooltip { font-size: 12px; text-align: left; }
+
+/* 1. Observed Discharge: record overview + values not used (fills the height left by the Gauge map) */
+.cal-obs-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(105px, 1fr)); gap: 8px; margin-top: 10px; }
+.cal-stat { border: 1px solid var(--border); border-radius: 8px; padding: 6px 4px; text-align: center; }
+.cal-stat b { display: block; font-size: 15px; }
+.cal-stat span { font-size: 12px; color: var(--muted); }
+.cal-obs-removed { flex: 1 1 0; min-height: 140px; max-height: none; }
+.cal-table td.cal-reason-flatline { color: #f59e0b; }
+.cal-table td.cal-reason-negative, .cal-table td.cal-reason-missing { color: #ef4444; }
+.cal-table td.cal-reason-excluded { color: #60a5fa; }
+.cal-table td.cal-reason-nodata { color: var(--muted); }
+.cal-obs-stats[hidden], .cal-obs-removed[hidden] { display: none; }
+
+/* 5. Run: live log of the running job */
+[data-panel="calibration-tab"] textarea.cal-log {
+  height: 220px; margin-top: 10px; text-align: left; text-align-last: left; white-space: pre;
+  font-family: Consolas, monospace; font-size: 12px; resize: vertical; overflow: auto;
+}

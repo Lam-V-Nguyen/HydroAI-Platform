@@ -45,6 +45,12 @@ SUM_FORCING = ("atmosphere_water__precipitation_volume_flux", "land_surface_wate
 def cal_dir(model_dir: str) -> str:
     return os.path.join(model_dir, CAL_DIR)
 
+def new_log(log_path: str, title: str) -> None:
+    """Starts the log of a job again (the client shows it live through /wflow_calib_log)."""
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    with open(log_path, "w", encoding="utf-8") as f:
+        f.write(f"===== {title} - started {time.strftime('%Y-%m-%d %H:%M:%S')} =====\n")
+
 def wflow_exe() -> str:
     exe = os.path.normpath(os.path.join(WFLOW_PATH, "wflow_cli", "bin", "wflow_cli.exe"))
     if not os.path.isfile(exe): raise FileNotFoundError(f"Wflow executable not found: {exe}")
@@ -109,7 +115,7 @@ def aggregated_forcing(model_dir: str, base_cfg: dict, step: int, log_path: str 
     n_per = step // model_step(base_cfg)
     sums = set(v for k, v in _forcing_vars(base_cfg).items() if k in SUM_FORCING)
     os.makedirs(cal_dir(model_dir), exist_ok=True)
-    tmp = dst + ".part"
+    tmp = f"{dst}.{os.getpid()}.{threading.get_ident()}.part"
     with xr.open_dataset(src, chunks={"time": n_per * 31}) as ds:
         tvars = [v for v in ds.data_vars if "time" in ds[v].dims]
         rs = dict(time=f"{step}s", label="right", closed="right")
@@ -177,6 +183,50 @@ def qc_discharge(s: pd.Series, max_flat_steps: int = 72, flat_tol: float = 1e-6,
     removed = pd.DataFrame({"time": s.index[~ok], "value": s[~ok].to_numpy(), "reason": reason[~ok].to_numpy()})
     return s[ok], removed
 
+def _gap_periods(s: pd.Series, step: pd.Timedelta) -> pd.DataFrame:
+    """Missing time steps (no row in the file) as periods: start, end, n."""
+    t = s.index.to_series()
+    gap = t.diff() > 1.5 * step
+    rows = [{"start": prev + step, "end": cur - step, "n": int(round((cur - prev) / step)) - 1, "reason": "no data"}
+        for prev, cur in zip(t.shift()[gap], t[gap])]
+    return pd.DataFrame(rows, columns=["start", "end", "n", "reason"])
+
+def observation_summary(model_dir: str, exclude: list | None = None, max_rows: int = 300) -> dict | None:
+    """Overview of calibration/observed.csv for the 'Observed Discharge' tile: record statistics (after the
+    quality control) and the values not used, merged into periods (also written to observations_removed.csv)."""
+    path = os.path.join(cal_dir(model_dir), "observed.csv")
+    if not os.path.isfile(path): return None
+    s = load_observations(path)
+    if s.empty: return None
+    clean, removed = qc_discharge(s, exclude=exclude)
+    removed.to_csv(os.path.join(cal_dir(model_dir), "observations_removed.csv"), index=False)
+    step = s.index.to_series().diff().median()
+    step = step if pd.notna(step) and step > pd.Timedelta(0) else pd.Timedelta(hours=1)
+    expected = int((s.index.max() - s.index.min()) / step) + 1
+    periods = _gap_periods(s, step)
+    if len(removed):
+        r = removed.sort_values("time").reset_index(drop=True)
+        new = (r["reason"] != r["reason"].shift()) | (r["time"].diff() > 1.5 * step)
+        g = r.groupby(new.cumsum())
+        periods = pd.concat([periods, pd.DataFrame({"start": g["time"].first(), "end": g["time"].last(),
+            "n": g.size(), "reason": g["reason"].first()})], ignore_index=True)
+    periods = periods.sort_values("start").reset_index(drop=True)
+    q = clean.to_numpy(float)
+    fmt = lambda t: pd.Timestamp(t).strftime("%Y-%m-%d %H:%M")
+    return {
+        "count": int(len(s)), "kept": int(len(clean)), "start": str(s.index.min()), "end": str(s.index.max()),
+        "step_hours": round(step / pd.Timedelta(hours=1), 3),
+        "completeness": round(100.0 * len(clean) / max(expected, 1), 1),
+        # Q95 = flow exceeded 95 % of the time (low flow) = 5th percentile; Q5 = high flow
+        "stats": ({"mean": float(np.mean(q)), "min": float(np.min(q)), "max": float(np.max(q)),
+            "q95": float(np.percentile(q, 5)), "q50": float(np.median(q)), "q5": float(np.percentile(q, 95))}
+            if len(q) else {}),
+        "removed": removed["reason"].value_counts().to_dict(),
+        "missing_steps": int(periods.loc[periods["reason"] == "no data", "n"].sum()) if len(periods) else 0,
+        "periods_total": int(len(periods)),
+        "periods": [{"start": fmt(r.start), "end": fmt(r.end), "n": int(r.n), "reason": r.reason}
+            for r in periods.head(max_rows).itertuples()],
+    }
 
 # 2. gauge location
 def _first_var(ds, names):
@@ -406,6 +456,25 @@ def run_wflow(toml_path: str, user: str, label: str, log_path: str | None = None
         lease.release()
         if log_path: log.close()
 
+def run_logged(toml_path: str, user: str, label: str, log_path: str | None = None,
+    stop_file: str | None = None) -> int:
+    """run_wflow with the solver output in <run dir>/wflow.log; the job log only gets one line per run
+    (and the end of the solver log when the run fails), so it stays readable with parallel runs."""
+    run_log = os.path.join(os.path.dirname(toml_path), "wflow.log")
+    stamp = lambda: time.strftime("%H:%M:%S")
+    if log_path: functions.append_log(log_path, f"{stamp()} {label}: started.")
+    t0 = time.time()
+    code = run_wflow(toml_path, user, label, run_log, stop_file)
+    if log_path and code not in (0, -1):
+        try:
+            with open(run_log, encoding="utf-8", errors="replace") as f: tail = f.readlines()[-25:]
+        except OSError: tail = []
+        functions.append_log(log_path, f"{stamp()} {label}: FAILED (exit code {code}, {time.time() - t0:.0f} s). "
+            f"End of {os.path.relpath(run_log, os.path.dirname(log_path))}:\n" + "".join("    | " + l for l in tail))
+    elif log_path and code == 0 and "warm-up" in label:
+        functions.append_log(log_path, f"{stamp()} {label}: finished ({time.time() - t0:.0f} s).")
+    return code
+
 def read_simulated(run_dir: str) -> pd.Series:
     path = os.path.join(run_dir, "output.csv")
     if not os.path.isfile(path): raise FileNotFoundError(f"No Wflow output: {path}")
@@ -472,7 +541,7 @@ def run_warmup(model_dir: str, gauge: dict, warmup_start: str, calib_start: str,
     toml = os.path.join(run_dir, TOML_NAME)
     write_config(trial_config(base, model_dir, run_dir, params or {}, 
         gauge, warmup_start, calib_start, state_out=state_out, **(opts or {})), toml)
-    code = run_wflow(toml, user, "wflow warm-up", log_path)
+    code = run_logged(toml, user, "wflow warm-up", log_path)
     if code != 0 or not os.path.isfile(state_out):
         raise RuntimeError(f"Warm-up run failed (exit code {code}). See the log.")
     return state_out
@@ -487,7 +556,7 @@ def run_and_evaluate(model_dir: str, run_dir: str, params: dict, gauge: dict, ob
     toml = os.path.join(run_dir, TOML_NAME)
     write_config(trial_config(base, model_dir, run_dir, params, gauge,
         start if state_in else (spinup_start or start), end, state_in=state_in, **(opts or {})), toml)
-    code = run_wflow(toml, user, label, log_path, stop_file)
+    code = run_logged(toml, user, label, log_path, stop_file)
     if code == -1: return {"status": "stopped"}
     if code != 0: return {"status": "failed", "code": code}
     m = evaluate(read_simulated(run_dir), obs, start, end, freq)
@@ -513,6 +582,7 @@ def run_calibration(processes: dict, key: str, model_dir: str, user: str, settin
     log_path, stop_file = os.path.join(directory, "calibration.log"), os.path.join(directory, STOP_FILE)
     fc = functions.append_log
     if os.path.exists(stop_file): os.remove(stop_file)
+    new_log(log_path, "Calibration batch (Latin hypercube)")
     try:
         cf._set_state(processes, key, "Checking parameters ...", 0.0, "running")
         base = original_config(model_dir)
@@ -585,6 +655,7 @@ def optimize_direct(processes: dict, key: str, model_dir: str, user: str, settin
     state = os.path.join(directory, "warmup", "outstates.nc")
     fc = functions.append_log
     if os.path.exists(stop_file): os.remove(stop_file)
+    new_log(log_path, "Optimisation: TPE on Wflow")
     try:
         if not os.path.isfile(state): raise FileNotFoundError("No warm state: run the calibration batch (or warm-up) first.")
         params = cf._normalize_params(settings["params"])
@@ -676,6 +747,7 @@ def run_comparison(processes: dict, key: str, model_dir: str, user: str, setting
     log_path, stop_file = os.path.join(directory, "comparison.log"), os.path.join(directory, STOP_FILE)
     fc = functions.append_log
     if os.path.exists(stop_file): os.remove(stop_file)
+    new_log(log_path, f"Before / after comparison ({source})")
     try:
         cf._set_state(processes, key, "Preparing the comparison ...", 0.0, "running")
         base = original_config(model_dir)
@@ -684,7 +756,7 @@ def run_comparison(processes: dict, key: str, model_dir: str, user: str, setting
         gauge, freq = settings["gauge"], settings.get("freq", "D") or None
         obs, _ = qc_discharge(load_observations(settings["observed"]), exclude=settings.get("exclude"))
         spin = spinup_start or str((pd.Timestamp(start) - pd.DateOffset(years=1)).date())
-        opts = run_options(model_dir, settings, log_path)
+        opts = run_options(model_dir, {**settings, "timestep": ""}, log_path)   # always at the model step
         runs = {"before": {}, "after": params}
         run_dirs = {k: os.path.join(directory, "comparison", k) for k in runs}
 
@@ -692,7 +764,7 @@ def run_comparison(processes: dict, key: str, model_dir: str, user: str, setting
             shutil.rmtree(run_dirs[label], ignore_errors=True); os.makedirs(run_dirs[label])
             toml = os.path.join(run_dirs[label], TOML_NAME)
             write_config(trial_config(base, model_dir, run_dirs[label], runs[label], gauge, spin, end, **opts), toml)
-            return label, run_wflow(toml, user, f"wflow comparison {label}", log_path, stop_file)
+            return label, run_logged(toml, user, f"wflow comparison {label}", log_path, stop_file)
 
         done = 0
         with ThreadPoolExecutor(max_workers=2) as pool:

@@ -164,7 +164,8 @@ function modelManager() {
 // Calibration tab (Wflow): observed discharge -> gauge -> LHS batch -> optimisation -> validation -> save
 const cal = {
     timeCol: $('cal-time-col'), valueCol: $('cal-value-col'), obsFile: $('cal-obs-file'),
-    exclude: $('cal-exclude'), obsInfo: $('cal-obs-info'),
+    exclude: $('cal-exclude'), obsInfo: $('cal-obs-info'), obsStats: $('cal-obs-stats'),
+    obsRemoved: $('cal-obs-removed'), obsRemovedWrap: $('cal-obs-removed-wrap'), log: $('cal-log'),
     gaugeLat: $('cal-gauge-lat'), gaugeLon: $('cal-gauge-lon'), gaugeArea: $('cal-gauge-area'),
     gaugeRadius: $('cal-gauge-radius'), gaugeBtn: $('cal-gauge-btn'), gaugeInfo: $('cal-gauge-info'),
     warmupStart: $('cal-warmup-start'), start: $('cal-start'), end: $('cal-end'),
@@ -285,12 +286,27 @@ function calSetStatus(info) {
         cal.bestInfo.textContent = `Best so far: ${m}`;
     }
 }
+// Live log of the running job (calibration.log, optimization.log, ... chosen by the job kind)
+const calLog = { kind: null, offset: 0 };
+async function calTailLog(base, kind) {
+    if (!kind) return;
+    if (kind !== calLog.kind) { calLog.kind = kind; calLog.offset = -100000; cal.log.value = ''; }
+    const res = await jsonLoader('wflow_calib_log', { ...base, kind, offset: calLog.offset });
+    if (!Array.isArray(res.lines)) return;
+    if (calLog.offset > 0 && res.offset < calLog.offset) cal.log.value = '';      // a new job started its log again
+    if (res.lines.length) {
+        const atEnd = cal.log.scrollTop + cal.log.clientHeight >= cal.log.scrollHeight - 20;
+        cal.log.value += res.lines.join('\n') + '\n';
+        if (atEnd) cal.log.scrollTop = cal.log.scrollHeight;                     // keep the user's scroll position
+    }
+    calLog.offset = res.offset;
+}
 function calPoll() {
     clearInterval(calPollTimer);
     const base = calBase(); if (!base) return;
     const tick = async () => {
-        const info = await jsonLoader('wflow_calib_status', base);
-        calSetStatus(info);
+        const info = await jsonLoader('wflow_calib_status', base); calSetStatus(info);
+        try { await calTailLog(base, info.kind); } catch (e) { console.warn('calibration log', e); }
         if (info.status !== 'running') {
             clearInterval(calPollTimer); calPollTimer = null;
             if (info.status === 'finished' && info.kind === 'compare') await calLoadComparison(true);
@@ -395,6 +411,38 @@ function calSetupParamSuggest() {
     cal.newParam.addEventListener('blur', () => setTimeout(() => { cal.paramSuggest.hidden = true; }, 150));
 }
 
+// 1. observed discharge: overview + values not used
+function calRenderObs(c, fileName = '') {
+    const show = !!c;
+    cal.obsStats.hidden = !show; cal.obsRemovedWrap.hidden = !(show && c.periods?.length);
+    if (!show) { cal.obsInfo.textContent = 'No observations loaded.'; return; }
+    const removed = Object.entries(c.removed || {}).map(([k, v]) => `${k}: ${v}`).join(', ');
+    cal.obsInfo.textContent = `${fileName ? fileName + ': ' : ''}${c.count} values (${c.start.slice(0, 10)} – ${c.end.slice(0, 10)}), ` +
+        `${c.kept} kept after quality control${removed ? ` (not used – ${removed})` : ''}.`;
+    const f = (v, d = 2) => (v === null || v === undefined) ? '–' : Number(v).toFixed(d);
+    const st = c.stats || {};
+    const tiles = [
+        ['Time step', `${c.step_hours >= 24 ? f(c.step_hours / 24, 0) + ' d' : f(c.step_hours, c.step_hours < 1 ? 2 : 0) + ' h'}`],
+        ['Usable', `${f(c.completeness, 1)} %`], ['Missing steps', c.missing_steps ?? 0],
+        ['Mean (m³/s)', f(st.mean)], ['Min / max', `${f(st.min)} / ${f(st.max)}`],
+        ['Q95 (low flow)', f(st.q95)], ['Q50 (median)', f(st.q50)], ['Q5 (high flow)', f(st.q5)],
+    ];
+    cal.obsStats.innerHTML = tiles.map(([k, v]) => `<div class="cal-stat"><b>${escapeHtml(String(v))}</b><span>${escapeHtml(k)}</span></div>`).join('');
+    if (!c.periods?.length) { cal.obsRemoved.innerHTML = ''; return; }
+    const more = c.periods_total > c.periods.length ? ` (first ${c.periods.length} of ${c.periods_total})` : '';
+    cal.obsRemoved.innerHTML = `<thead><tr><th>Not used${more}</th><th>From (UTC)</th><th>To (UTC)</th><th>Values</th></tr></thead><tbody>
+        ${c.periods.map(p => `<tr><td class="cal-reason-${p.reason.replace(/\s+/g, '')}">${escapeHtml(p.reason)}</td>
+            <td>${escapeHtml(p.start)}</td><td>${escapeHtml(p.end)}</td><td>${p.n}</td></tr>`).join('')}</tbody>`;
+}
+async function calLoadObsInfo(base) {
+    let exclude = [];
+    try { exclude = calExcluded(); } catch (e) { /* invalid line: shown when the calibration starts */ }
+    try {
+        const res = await jsonLoader('wflow_calib_obs_info', { ...base, exclude });
+        calRenderObs(res.status === 'ok' ? res.content : null);
+    } catch (e) { calRenderObs(null); }
+}
+
 // event handlers
 function calibrationManager() {
     calResetParams(); calSetupParamSuggest(); calComparisonManager(); calGaugeMapManager();
@@ -405,22 +453,20 @@ function calibrationManager() {
         const form = new FormData();
         form.append('file', file); form.append('projectName', base.projectName); form.append('flowName', base.flowName);
         form.append('timeCol', cal.timeCol.value.trim() || 'Time'); form.append('valueCol', cal.valueCol.value.trim());
+        try { form.append('exclude', JSON.stringify(calExcluded())); } catch (err) { alert(err.message); e.target.value = ''; return; }
         signalSender('showOverlay', 'Reading observed discharge. Please wait...');
         try {
             const response = await fetch('/wflow_calib_obs_upload', { method: 'POST', body: form });
             const data = await response.json().catch(() => ({}));
             if (!response.ok || data.status === 'error') { alert(data.message || data.detail || `HTTP ${response.status}`); return; }
-            const c = data.content, removed = Object.entries(c.removed || {}).map(([k, v]) => `${k}: ${v}`).join(', ');
-            cal.obsInfo.textContent = `${file.name}: ${c.count} values (${c.start.slice(0, 10)} – ${c.end.slice(0, 10)}), ` +
-                `${c.kept} kept after quality control${removed ? ` (removed – ${removed})` : ''}.`;
+            const c = data.content; calRenderObs(c, file.name);
             if (!cal.start.value) cal.start.value = c.start.slice(0, 10);
             if (!cal.end.value) cal.end.value = c.end.slice(0, 10);
         } catch (error) { alert(`Upload failed: ${error.message}`); }
         finally { signalSender('hideOverlay'); e.target.value = ''; }
     });
-
+    cal.exclude.addEventListener('change', () => { const base = calBase(); if (base) calLoadObsInfo(base); });
     cal.gaugeBtn.addEventListener('click', () => calSnapGauge());
-
     cal.loadParamsBtn.addEventListener('click', async () => {
         const base = calBase(); if (!base) return;
         const res = await jsonLoader('wflow_calib_parameters', base);
@@ -436,7 +482,6 @@ function calibrationManager() {
         calParamOptions = options;
         cal.newParam.focus(); calRenderSuggest();
     });
-
     cal.addParamBtn.addEventListener('click', () => {
         const parts = cal.newParam.value.split(',').map(s => s.trim()).filter(Boolean);
         if (!parts.length) { alert('Type a parameter name, optionally followed by lower and upper bounds.'); return; }
@@ -447,7 +492,6 @@ function calibrationManager() {
         if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo >= hi) { alert('Lower must be smaller than upper.'); return; }
         calAddParamRow(name, lo, hi, 'linear', true); cal.newParam.value = '';
     });
-
     cal.startBtn.addEventListener('click', async () => {
         const base = calBase(); if (!base) return;
         let settings;
@@ -458,7 +502,6 @@ function calibrationManager() {
         if (res.status === 'error') { alert(res.message); return; }
         calPoll();
     });
-
     cal.optBtn.addEventListener('click', async () => {
         const base = calBase(); if (!base) return;
         let settings, nTrials;
@@ -473,16 +516,13 @@ function calibrationManager() {
         if (res.status === 'error') { alert(res.message); return; }
         calPoll();
     });
-
     cal.stopBtn.addEventListener('click', async () => {
         const base = calBase(); if (!base) return;
         if (!confirm('Stop the running calibration? Finished runs are kept.')) return;
         const res = await jsonLoader('wflow_calib_stop', base);
         alert(res.message || 'Stop requested.');
     });
-
     cal.resultsBtn.addEventListener('click', () => calLoadResults(false));
-
     cal.validateBtn.addEventListener('click', async () => {
         const base = calBase(); if (!base) return;
         if (!calSelected) { alert('Select a parameter set in the results table first.'); return; }
@@ -495,12 +535,11 @@ function calibrationManager() {
             const res = await jsonLoader('wflow_calib_validate', { ...base, params: calSelected.params,
                 validStart, validEnd, spinupStart: spinupStart || null });
             if (res.status !== 'ok') { alert(res.message || `Validation ${res.status}.`); return; }
-            cal.validInfo.textContent = `Validation of run ${calSelected.id} (${validStart} – ${validEnd}, n = ${res.n}): ` +
+            cal.validInfo.textContent = `Validation of run ${calSelected.id} (${validStart} - ${validEnd}, n = ${res.n}): ` +
                 CAL_METRICS.map(m => `${m} = ${calFmt(res[m], m === 'PBIAS' ? 1 : 3)}`).join(', ') + '.';
             calSelected.validation = { start: validStart, end: validEnd, ...Object.fromEntries(CAL_METRICS.map(m => [m, res[m]])) };
         } finally { signalSender('hideOverlay'); }
     });
-
     cal.saveBtn.addEventListener('click', async () => {
         const base = calBase(); if (!base) return;
         if (!calSelected) { alert('Select a parameter set in the results table first.'); return; }
@@ -511,7 +550,6 @@ function calibrationManager() {
             note: `Run ${calSelected.id}, objective ${cal.objective.value}` });
         alert(res.message);
     });
-
     // Resume the display of a calibration started earlier (or by another session)
     obj.projectOpener.addEventListener('click', async () => {
         const flowName = obj.projectName.value.trim();
@@ -519,8 +557,9 @@ function calibrationManager() {
         const base = { projectName: currentProject, flowName };
         calMap.loadedFor = null; cal.gaugeInfo.textContent = 'Gauge not set.';
         if (calMap.map && calMap.div.offsetParent) calLoadRiverMap(true);
-        const info = await jsonLoader('wflow_calib_status', base);
-        if (info.status === 'running') calPoll(); else if (info.status && info.status !== 'idle') calSetStatus(info);
+        calLoadObsInfo(base); const info = await jsonLoader('wflow_calib_status', base);
+        if (info.status === 'running') calPoll();
+        else if (info.status && info.status !== 'idle') { calSetStatus(info); calTailLog(base, info.kind).catch(() => {}); }
     });
 }
 

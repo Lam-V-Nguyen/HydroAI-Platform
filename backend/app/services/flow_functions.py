@@ -660,6 +660,27 @@ def wflow_check(project_name:str, processes:dict, process_key:str, flow_name:str
                 try: h.flush(); h.close()
                 finally: logger.removeHandler(h)
 
+CAL_KEEP = ("settings.json", "observed.csv", "calibrated.json", "best_optimization.json")
+
+def _archive_calibration(mod_path, model_dir, logger=None):
+    """Rebuilding the model deletes wflow_model/ and with it wflow_model/calibration. Move that folder to
+    flows/<flow>/calibration_archive/<time>/ first: the results belong to the old model (grid, period)."""
+    src = os.path.join(mod_path, "calibration")
+    if not os.path.isdir(src): return None
+    dst = os.path.join(model_dir, "calibration_archive", time.strftime("%Y%m%d_%H%M%S"))
+    os.makedirs(os.path.dirname(dst), exist_ok=True); shutil.move(src, dst)
+    if logger: logger.info(f"Calibration of the previous model archived to {dst}")
+    return dst
+
+def _restore_calibration_inputs(archive, mod_path, logger=None):
+    """Copy the inputs of the archived calibration (settings incl. gauge, observations, saved / best parameters)
+    into the new model, so calibration, validation and comparison can continue without uploading again."""
+    if not archive or not os.path.isdir(mod_path): return
+    dst = os.path.join(mod_path, "calibration"); os.makedirs(dst, exist_ok=True)
+    kept = [f for f in CAL_KEEP if os.path.isfile(os.path.join(archive, f))]
+    for f in kept: shutil.copy2(os.path.join(archive, f), dst)
+    if logger and kept: logger.info(f"Calibration inputs restored: {', '.join(kept)}")
+
 def _safe_rmtree(path, max_retries=5, delay=1.0, logger=None):
     if not os.path.exists(path): return True
     def _log(msg):
@@ -914,7 +935,8 @@ def wflow_run(project_name:str, processes:dict, process_key:str, flow_name:str, 
     old_stdout, old_stderr = sys.stdout, sys.stderr
     stream_logger = StreamToLogger(logger, log_path=log_path)
     sys.stdout, sys.stderr = stream_logger, stream_logger
-    # Clean up existing model directory
+    # Clean up existing model directory (the calibration of the old model is archived, its inputs restored at the end)
+    archived = _archive_calibration(mod_path, model_dir, logger)
     if os.path.exists(mod_path): _safe_rmtree(mod_path, logger=logger)
     os.makedirs(mod_path, exist_ok=True)
     candidate_results, success_point = [], None
@@ -998,6 +1020,8 @@ def wflow_run(project_name:str, processes:dict, process_key:str, flow_name:str, 
                 "message": f"All {n_failed} candidates failed. No valid model could be run.\n"f"Last error: {last_error}", "results": candidate_results}
     except Exception as e: processes[process_key] = {"status": "failed", "message": str(e)}
     finally:
+        try: _restore_calibration_inputs(archived, mod_path, logger)
+        except Exception as e: logger.warning(f"Calibration inputs not restored: {e}")
         try:
             client = get_client(); client.close()
         except Exception: pass
