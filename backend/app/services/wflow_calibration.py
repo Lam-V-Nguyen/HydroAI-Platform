@@ -20,7 +20,7 @@ TOML syntax (Wflow.jl v1 docs): <name>.value = 2.5 | [input.static.<name>] netcd
 offset = 0.0 | layered: scale = [2.0, 1.5], offset = [0.0, 0.0], layer = [1, 2].
 """
 import os, re, json, copy, time, shutil, tomllib, subprocess, threading
-from datetime import datetime
+from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import numpy as np, pandas as pd, xarray as xr
 import tomli_w, optuna
@@ -787,7 +787,7 @@ def run_comparison(processes: dict, key: str, model_dir: str, user: str, setting
         if freq: series = {k: v.resample(freq).mean() for k, v in series.items()}
         df = pd.concat({k: v for k, v in series.items()}, axis=1)
         df = df[_period_mask(df.index, start, end)]
-        out = {"created": datetime.utcnow().isoformat(timespec="seconds") + "Z", "source": source,
+        out = {"created": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "source": source,
             "params": params, "start": start, "end": end, "spinup_start": spin, "freq": freq or "",
             "periods": {k: v for k, v in periods.items() if v[0] and v[1]},
             "time": df.index.strftime("%Y-%m-%dT%H:%M:%SZ").tolist(),
@@ -818,6 +818,20 @@ def save_calibrated(model_dir: str, params: dict, metrics: dict | None = None, n
     for name, v in params.items(): apply_param(cfg, name, v)
     write_config(cfg, toml)
     with open(os.path.join(cal_dir(model_dir), "calibrated.json"), "w", encoding="utf-8") as f:
-        json.dump({"saved": datetime.utcnow().isoformat(timespec="seconds") + "Z", "params": params,
+        json.dump({"saved": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "params": params,
             "metrics": metrics or {}, "note": note}, f, indent=2)
     return toml
+
+def run_model(processes: dict, key: str, model_dir: str, project_name: str, flow_name: str, user: str) -> None:
+    """Step 9: runs the Wflow model itself with wflow_sbm.toml (no HydroMT rebuild), so the model results
+    (run_default/, maps, dashboard) use the saved calibrated parameters. Log: calibration/model_run.log."""
+    log_path = os.path.join(cal_dir(model_dir), "model_run.log")
+    new_log(log_path, "Wflow model run with the saved calibrated parameters")
+    try:
+        cf._set_state(processes, key, "Running the Wflow model with the saved parameters ...", 10.0, "running")
+        from services import flow_functions          # local import: avoids loading HydroMT with this module
+        flow_functions.run_hydromt(project_name, flow_name, os.path.basename(model_dir), log_path, user=user)
+        cf._set_state(processes, key, "Wflow model run finished: the model results use the calibrated parameters.",
+            100.0, "finished")
+    except Exception as e:
+        cf._set_state(processes, key, f"Wflow model run failed: {e}", None, "failed")

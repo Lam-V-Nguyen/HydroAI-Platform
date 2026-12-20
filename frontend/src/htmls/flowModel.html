@@ -510,8 +510,7 @@
                                 <span id="cal-status">Idle.</span>
                             </div>
                             <textarea id="cal-log" class="cal-log" readonly
-                                placeholder="The log of the running step (batch, optimization, comparison) appears here.">
-                            </textarea>
+                                placeholder="The log of the running step (batch, optimization, comparison) appears here."></textarea>
                         </div>
                         <div class="tile cal-span-2"><h3>6. Results</h3>
                             <div class="cal-actions stretch" style="margin-top: 0;">
@@ -538,6 +537,8 @@
                             <div class="cal-actions stretch">
                                 <button type="button" class="cal-btn" id="cal-validate-btn">Validate Selected Set</button>
                                 <button type="button" class="cal-btn" id="cal-save-btn">Save Calibrated Parameters</button>
+                                <button type="button" class="cal-btn secondary" id="cal-run-model-btn"
+                                    title="Runs the Wflow model with the saved parameters (no rebuild), so maps and dashboard use them.">Run Calibrated Model</button>
                             </div>
                             <p class="cal-note" id="cal-valid-info">Selected set: none (click a row in the results table).</p>
                         </div>

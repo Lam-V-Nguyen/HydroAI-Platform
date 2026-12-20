@@ -82,7 +82,7 @@ def wflow_calib_obs_info(request: Request, body: dict = Depends(functions.json_b
     except Exception as e: functions.error("/wflow_calib_obs_info", e)
 
 LOGS = {"batch": "calibration.log", "direct": "optimization.log", "surrogate": "surrogate.log",
-    "compare": "comparison.log", "validation": "validation.log"}
+    "compare": "comparison.log", "validation": "validation.log", "model": "model_run.log"}
 
 @router.post("/wflow_calib_log")
 def wflow_calib_log(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
@@ -245,9 +245,35 @@ def wflow_calib_save(request: Request, body: dict = Depends(functions.json_body)
         params = {k: float(v) for k, v in (body.get("params") or {}).items()}
         if not params: return JSONResponse({"status": "error", "message": "No parameters to save."})
         wc.save_calibrated(model_dir, params, body.get("metrics"), body.get("note", ""))
-        return JSONResponse({"status": "ok", "message": "Calibrated parameters saved. Run the Wflow model again to update the results."})
+        return JSONResponse({"status": "ok", "message": "Calibrated parameters saved in wflow_sbm.toml.\n"
+            "Use 'Run Calibrated Model' to update the model results ('Run Wflow Model' in Model Execution "
+            "rebuilds the model with HydroMT and starts again from uncalibrated parameters)."})
     except Exception as e: functions.error("/wflow_calib_save", e)
 
+@router.post("/wflow_calib_run_model", dependencies=[Depends(functions.require_sim_slot)])
+def wflow_calib_run_model(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
+    """Step 9: runs the Wflow model with the saved calibrated parameters (background, no rebuild).
+    After a rebuild (no wflow_sbm.uncalibrated.toml yet) the saved set (calibrated.json) is written again first."""
+    try:
+        model_dir, project_name, err = _model_dir(request, body, user)
+        if err: return err
+        key = f"{project_name}:{body.get('flowName')}"
+        if _busy(key): return JSONResponse({"status": "running", "message": "A Wflow calibration is already running."})
+        saved = os.path.join(wc.cal_dir(model_dir), "calibrated.json")
+        if not os.path.isfile(os.path.join(model_dir, wc.ORIGINAL_NAME)):
+            if not os.path.isfile(saved):
+                return JSONResponse({"status": "error", "message": "No calibrated parameters saved yet. "
+                    "Select a run and use 'Save Calibrated Parameters' first."})
+            s = json.load(open(saved, encoding="utf-8"))
+            wc.save_calibrated(model_dir, s.get("params") or {}, s.get("metrics"),
+                (s.get("note") or "") + " (written again after the model was rebuilt)")
+        best = (processes.get(key) or {}).get("best")
+        processes[key] = {"status": "running", "progress": 0.0, "message": "Starting ...", "kind": "model"}
+        if best: processes[key]["best"] = best
+        _start(f"wflow-model-{key}", wc.run_model, processes, key, model_dir, project_name, body.get("flowName"), user,
+            job=(user, "wflow", key))
+        return JSONResponse({"status": "running", "message": "Wflow model run started."})
+    except Exception as e: functions.error("/wflow_calib_run_model", e)
 
 def _param_set(model_dir: str, key: str, body: dict) -> tuple[dict | None, str]:
     """Parameter set to compare: body.params (a selected run), or source 'saved' (calibrated.json),

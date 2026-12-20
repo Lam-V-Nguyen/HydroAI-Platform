@@ -176,7 +176,7 @@ const cal = {
     startBtn: $('cal-start-btn'), optMode: $('cal-opt-mode'), optTrials: $('cal-opt-trials'),
     optBtn: $('cal-opt-btn'), stopBtn: $('cal-stop-btn'), progress: $('cal-progress'), status: $('cal-status'),
     resultsBtn: $('cal-results-btn'), bestInfo: $('cal-best-info'), hydrograph: $('cal-hydrograph'),
-    resultsTable: $('cal-results-table'),
+    resultsTable: $('cal-results-table'), runModelBtn: $('cal-run-model-btn'),
     spinupStart: $('cal-spinup-start'), validStart: $('cal-valid-start'), validEnd: $('cal-valid-end'),
     validateBtn: $('cal-validate-btn'), saveBtn: $('cal-save-btn'), validInfo: $('cal-valid-info')
 };
@@ -310,7 +310,8 @@ function calPoll() {
         if (info.status !== 'running') {
             clearInterval(calPollTimer); calPollTimer = null;
             if (info.status === 'finished' && info.kind === 'compare') await calLoadComparison(true);
-            else if (info.status === 'finished' || info.status === 'stopped') await calLoadResults(true);
+            else if (info.kind !== 'model' && (info.status === 'finished' || info.status === 'stopped')) await calLoadResults(true);
+            if (info.kind === 'model' && info.status !== 'running') alert(info.message || `Wflow model run ${info.status}.`);
         }
     };
     tick(); calPollTimer = setInterval(tick, 5000);
@@ -544,11 +545,19 @@ function calibrationManager() {
         const base = calBase(); if (!base) return;
         if (!calSelected) { alert('Select a parameter set in the results table first.'); return; }
         if (!confirm(`Write the parameters of run ${calSelected.id} into wflow_sbm.toml?\n` +
-            'The original file is kept as wflow_sbm.uncalibrated.toml. Run the Wflow model again afterwards.')) return;
+            "The original file is kept as wflow_sbm.uncalibrated.toml. Then use 'Run Calibrated Model' to update the model results.")) return;
         const res = await jsonLoader('wflow_calib_save', { ...base, params: calSelected.params,
             metrics: { calibration: calSelected.metrics, validation: calSelected.validation || null },
             note: `Run ${calSelected.id}, objective ${cal.objective.value}` });
         alert(res.message);
+    });
+    cal.runModelBtn.addEventListener('click', async () => {
+        const base = calBase(); if (!base) return;
+        if (!confirm('Run the Wflow model with the saved calibrated parameters?\n' +
+            'The model results (maps, dashboard) are replaced. Progress and log: tile 5.')) return;
+        const res = await jsonLoader('wflow_calib_run_model', base);
+        if (res.status === 'error') { alert(res.message); return; }
+        calPoll();
     });
     // Resume the display of a calibration started earlier (or by another session)
     obj.projectOpener.addEventListener('click', async () => {
