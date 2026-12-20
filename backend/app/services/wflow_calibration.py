@@ -678,7 +678,6 @@ def optimize_direct(processes: dict, key: str, model_dir: str, user: str, settin
                 p = {k: float(np.clip(r[k], *params[k]["bounds"])) for k in params if k in r}
                 if len(p) == len(params): study.enqueue_trial(p)
         processes[key].update({"total": n_trials, "current": 0})
-
         def objective_fn(trial):
             if os.path.exists(stop_file): study.stop(); raise optuna.TrialPruned()
             p = {}
@@ -710,11 +709,42 @@ def optimize_direct(processes: dict, key: str, model_dir: str, user: str, settin
         processes[key]["best"] = {"params": study.best_params, **study.best_trial.user_attrs}
         with open(os.path.join(directory, "best_optimization.json"), "w", encoding="utf-8") as f:
             json.dump({"trial": study.best_trial.number, **processes[key]["best"]}, f, indent=2)
+        if not os.path.exists(stop_file):           # the trial runs are deleted: run the best set again for the table
+            cf._set_state(processes, key, "Running the best set again for the results table ...", 99.0, history=False)
+            _verify_best(processes, key, model_dir, user, settings, dict(study.best_params), "TPE", log_path, stop_file)
         cf._set_state(processes, key, f"Optimisation finished: best {objective} = {study.best_value:.3f}.", 100.0,
             "stopped" if os.path.exists(stop_file) else "finished")
     except Exception as e:
         fc(log_path, f"[ERROR] {e}")
         cf._set_state(processes, key, f"Optimisation failed: {e}", status="failed")
+
+def _verify_best(processes: dict, key: str, model_dir: str, user: str, settings: dict, params: dict, source: str,
+    log_path: str, stop_file: str | None = None) -> tuple[dict, int]:
+    """Runs Wflow once with the best set of an optimisation (warm state, calibration period) and adds it to
+    results_all.csv (id 10000, 10001, ..., column 'source'): it then appears in 'Load Results' with its hydrograph,
+    and as 'Best of last optimization' (best_optimization.json) for validation and comparison."""
+    directory = cal_dir(model_dir)
+    state = os.path.join(directory, "warmup", "outstates.nc")
+    if not os.path.isfile(state): raise FileNotFoundError("No warm state: run the calibration batch first.")
+    obs, _ = qc_discharge(load_observations(settings["observed"]), exclude=settings.get("exclude"))
+    res_path = os.path.join(directory, RESULTS_FILE)
+    df = pd.read_csv(res_path) if os.path.isfile(res_path) else pd.DataFrame(columns=["id"])
+    run_id = max(10000, int(df["id"].max()) + 1 if len(df) else 10000)
+    res = run_and_evaluate(model_dir, os.path.join(directory, "runs", str(run_id)), params, gauge=settings["gauge"],
+        obs=obs, start=settings["calib_start"], end=settings["calib_end"], user=user,
+        label=f"wflow check of the {source} best set (run {run_id})", state_in=state, freq=settings.get("freq", "D"),
+        log_path=log_path, stop_file=stop_file, opts=run_options(model_dir, settings, log_path))
+    row = {"id": run_id, **params, **{m: res.get(m) for m in METRICS}, "n": res.get("n"),
+        "status": res["status"], "source": source}
+    pd.concat([df, pd.DataFrame([row])], ignore_index=True).to_csv(res_path, index=False)
+    if res["status"] == "ok":
+        best = {"id": run_id, "source": source, "params": params, **{m: res.get(m) for m in METRICS}}
+        processes[key]["best"] = best
+        with open(os.path.join(directory, "best_optimization.json"), "w", encoding="utf-8") as f:
+            json.dump(best, f, indent=2)
+        functions.append_log(log_path, f"Wflow check of the {source} best set (run {run_id}): " +
+            ", ".join(f"{m}={res[m]:.3f}" for m in METRICS if res.get(m) is not None and np.isfinite(res[m])))
+    return res, run_id
 
 def surrogate(processes: dict, key: str, model_dir: str) -> None:
     """GP surrogate on calibration_summary.csv (same code as the HYD calibration)."""
@@ -722,13 +752,26 @@ def surrogate(processes: dict, key: str, model_dir: str) -> None:
     df = pd.read_csv(os.path.join(directory, SUMMARY_FILE))
     cf.surrogate_model(processes, key, df, "gaussian-process", directory, os.path.join(directory, "surrogate.log"))
 
-def optimize_surrogate(processes: dict, key: str, model_dir: str, objective: str, n_trials: int = 2000) -> None:
-    """TPE on the GP surrogate (calibration_functions.run_optuna). Check the best set with run_and_evaluate."""
+def optimize_surrogate(processes: dict, key: str, model_dir: str, user: str, settings: dict, n_trials: int = 2000) -> None:
+    """TPE on the GP surrogate (calibration_functions.run_optuna), then one Wflow run with the best set
+    (_verify_best): the surrogate only predicts the score, the real one is in the results table."""
     directory = cal_dir(model_dir); m = os.path.join(directory, "model")
+    objective, log_path = settings.get("objective", "KGE"), os.path.join(directory, "surrogate.log")
     cf.run_optuna(processes, key, DIRECTION[objective], n_trials, os.path.join(directory, "parameters.json"),
         os.path.join(directory, "optuna_surrogate.csv"), os.path.join(directory, "importance.json"),
-        os.path.join(m, "scaler_X.pkl"), os.path.join(m, "gpr_model.pkl"), os.path.join(directory, "surrogate.log"))
-
+        os.path.join(m, "scaler_X.pkl"), os.path.join(m, "gpr_model.pkl"), log_path)
+    info = processes.get(key) or {}
+    if info.get("status") != "finished" or not info.get("best_params"): return
+    try:
+        cf._set_state(processes, key, "Checking the best surrogate set with Wflow ...", 95.0, "running")
+        params = {k: float(v) for k, v in info["best_params"].items()}
+        res, run_id = _verify_best(processes, key, model_dir, user, settings, params, "GP+TPE", log_path)
+        if res["status"] != "ok": raise RuntimeError(f"the Wflow run of the best set ended with '{res['status']}'")
+        cf._set_state(processes, key, f"Optimisation finished: {objective} = {res[objective]:.3f} with Wflow "
+            f"for the best surrogate set (run {run_id} in the results).", 100.0, "finished")
+    except Exception as e:
+        functions.append_log(log_path, f"[ERROR] {e}")
+        cf._set_state(processes, key, f"Surrogate optimisation done, but the Wflow check failed: {e}", status="failed")
 
 # 9. before / after comparison
 def _period_mask(index, start, end):

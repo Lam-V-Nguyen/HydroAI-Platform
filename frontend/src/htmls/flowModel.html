@@ -487,7 +487,11 @@
                             </div>
                         </div>
                         <div class="tile cal-span-3"><h3>5. Run</h3>
-                            <div class="cal-form">
+                            <div class="cal-actions stretch" style="margin-top: 0;">
+                                <button type="button" class="cal-btn" id="cal-start-btn"
+                                    title="Warm-up run, then Wflow with 'Nr. samples' parameter sets (Latin hypercube).">Start Calibration (LHS)</button>
+                            </div>
+                            <div class="cal-form cols-2 cal-opt-form">
                                 <div class="cal-field">
                                     <label for="cal-opt-mode">Optimization method</label>
                                     <select id="cal-opt-mode">
@@ -501,8 +505,8 @@
                                 </div>
                             </div>
                             <div class="cal-actions stretch">
-                                <button type="button" class="cal-btn" id="cal-start-btn">Start Calibration (LHS)</button>
-                                <button type="button" class="cal-btn" id="cal-opt-btn">Start Optimization</button>
+                                <button type="button" class="cal-btn" id="cal-opt-btn"
+                                    title="Needs the results and the warm state of the LHS batch.">Start Optimization</button>
                                 <button type="button" class="cal-btn danger" id="cal-stop-btn">Stop</button>
                             </div>
                             <div class="cal-progress">
@@ -510,14 +514,16 @@
                                 <span id="cal-status">Idle.</span>
                             </div>
                             <textarea id="cal-log" class="cal-log" readonly
-                                placeholder="The log of the running step (batch, optimization, comparison) appears here."></textarea>
+                                placeholder="The log of the running step (batch, optimization, comparison, model run) appears here."></textarea>
                         </div>
                         <div class="tile cal-span-2"><h3>6. Results</h3>
                             <div class="cal-actions stretch" style="margin-top: 0;">
                                 <button type="button" class="cal-btn secondary" id="cal-results-btn">Load Results</button>
                             </div>
                             <p class="cal-note" id="cal-best-info">No results loaded.</p>
-                            <p class="cal-note">Click a run in the table below to plot its hydrograph and select it for validation.</p>
+                            <div class="cal-obs-stats" id="cal-results-summary" hidden></div>
+                            <p class="cal-note">The runs and the hydrograph are shown in "6. Results: Hydrograph and Runs" below
+                                tile 7. Click a run there to plot it and select it for validation.</p>
                         </div>
                         <div class="tile cal-span-3"><h3>7. Validation and Save</h3>
                             <div class="cal-form">
@@ -541,6 +547,12 @@
                                     title="Runs the Wflow model with the saved parameters (no rebuild), so maps and dashboard use them.">Run Calibrated Model</button>
                             </div>
                             <p class="cal-note" id="cal-valid-info">Selected set: none (click a row in the results table).</p>
+                        </div>
+                        <div class="tile cal-span-8" id="cal-runs-tile"><h3>6. Results: Hydrograph and Runs</h3>
+                            <div id="cal-hydrograph"></div>
+                            <div class="cal-table-wrap">
+                                <table class="cal-table" id="cal-results-table"></table>
+                            </div>
                         </div>
                         <div class="tile cal-span-8"><h3>8. Before / After Calibration</h3>
                             <div class="cal-form">
@@ -585,12 +597,6 @@
                                 <div class="cal-table-wrap cal-cmp-metrics">
                                     <table class="cal-table" id="cal-cmp-table"></table>
                                 </div>
-                            </div>
-                        </div>
-                        <div class="tile cal-span-8"><h3>Hydrograph and Runs</h3>
-                            <div id="cal-hydrograph"></div>
-                            <div class="cal-table-wrap">
-                                <table class="cal-table" id="cal-results-table"></table>
                             </div>
                         </div>
                     </div>

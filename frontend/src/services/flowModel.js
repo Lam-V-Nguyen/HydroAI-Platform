@@ -177,6 +177,7 @@ const cal = {
     optBtn: $('cal-opt-btn'), stopBtn: $('cal-stop-btn'), progress: $('cal-progress'), status: $('cal-status'),
     resultsBtn: $('cal-results-btn'), bestInfo: $('cal-best-info'), hydrograph: $('cal-hydrograph'),
     resultsTable: $('cal-results-table'), runModelBtn: $('cal-run-model-btn'),
+    resultsSummary: $('cal-results-summary'), runsTile: $('cal-runs-tile'),
     spinupStart: $('cal-spinup-start'), validStart: $('cal-valid-start'), validEnd: $('cal-valid-end'),
     validateBtn: $('cal-validate-btn'), saveBtn: $('cal-save-btn'), validInfo: $('cal-valid-info')
 };
@@ -280,7 +281,8 @@ function calSettings() {
 function calSetStatus(info) {
     cal.progress.value = Number(info.progress) || 0;
     const counter = info.total ? ` (${info.current || 0}/${info.total})` : '';
-    cal.status.textContent = `${info.status || 'idle'}${counter}: ${info.message || ''}`;
+    const status = String(info.status || 'No calibration job running.');
+    cal.status.textContent = `${status.charAt(0).toUpperCase()}${status.slice(1)}${counter}: ${info.message || ''}`;
     if (info.best) {
         const m = CAL_METRICS.filter(k => info.best[k] !== undefined).map(k => `${k} = ${calFmt(info.best[k])}`).join(', ');
         cal.bestInfo.textContent = `Best so far: ${m}`;
@@ -300,6 +302,12 @@ async function calTailLog(base, kind) {
         if (atEnd) cal.log.scrollTop = cal.log.scrollHeight;                     // keep the user's scroll position
     }
     calLog.offset = res.offset;
+}
+// 5. Run: empty display (no job of this scenario is running)
+function calResetRunDisplay() {
+    clearInterval(calPollTimer); calPollTimer = null;
+    cal.progress.value = 0; cal.status.textContent = 'No calibration job running.';
+    cal.log.value = ''; calLog.kind = null; calLog.offset = 0;
 }
 function calPoll() {
     clearInterval(calPollTimer);
@@ -327,23 +335,38 @@ async function calLoadResults(silent = false) {
     const objective = cal.objective.value;
     const score = r => objective === 'PBIAS' ? -Math.abs(r[objective]) : r[objective];
     calRuns.sort((a, b) => (Number.isFinite(score(b)) ? score(b) : -Infinity) - (Number.isFinite(score(a)) ? score(a) : -Infinity));
-    const params = Object.keys(calRuns[0]).filter(k => !['id', 'status', 'n', ...CAL_METRICS].includes(k));
+    const params = Object.keys(calRuns[0]).filter(k => !['id', 'status', 'n', 'source', ...CAL_METRICS].includes(k));
     const short = k => k.replace(/^forcing:/, 'P: ').replace(/__/g, ' ').replace(/_factor$/, ' ×');
     cal.resultsTable.innerHTML = `<thead><tr><th>Run</th>${CAL_METRICS.map(m => `<th>${m}</th>`).join('')}
         ${params.map(p => `<th title="${escapeHtml(p)}">${escapeHtml(short(p))}</th>`).join('')}<th>Status</th></tr></thead><tbody>
-        ${calRuns.map(r => `<tr data-id="${r.id}" style="cursor: pointer;"><td>${r.id}</td>
+        ${calRuns.map(r => `<tr data-id="${r.id}" style="cursor: pointer;"><td>${r.id}${r.source ? ` (${escapeHtml(r.source)})` : ''}</td>
             ${CAL_METRICS.map(m => `<td>${calFmt(r[m], m === 'PBIAS' ? 1 : 3)}</td>`).join('')}
             ${params.map(p => `<td>${calFmt(r[p], 4)}</td>`).join('')}<td>${escapeHtml(r.status || '')}</td></tr>`).join('')}</tbody>`;
     cal.resultsTable.querySelectorAll('tbody tr').forEach(tr => tr.addEventListener('click', () => calSelectRun(Number(tr.dataset.id))));
+    calRenderResultsSummary(objective); if (!silent) cal.runsTile.scrollIntoView({ behavior: 'smooth', block: 'start' });
     const best = calRuns.find(r => r.status === 'ok');
     if (best) await calSelectRun(best.id);
+}
+// 6. Results: counts and the best run of the table (LHS batch and optimisation checks)
+function calRenderResultsSummary(objective) {
+    const ok = calRuns.filter(r => r.status === 'ok'), opt = calRuns.filter(r => r.source);
+    const best = ok[0];                                                  // calRuns is sorted by the objective
+    const tiles = [
+        ['Runs', calRuns.length], ['Usable', ok.length], ['Failed / stopped', calRuns.length - ok.length],
+        ['From optimization', opt.length],
+        [`Best ${objective}`, best ? calFmt(best[objective], objective === 'PBIAS' ? 1 : 3) : '–'],
+        ['Best run', best ? `${best.id}${best.source ? ` (${best.source})` : ''}` : '–'],
+    ];
+    cal.resultsSummary.innerHTML = tiles.map(([k, v]) =>
+        `<div class="cal-stat"><b>${escapeHtml(String(v))}</b><span>${escapeHtml(k)}</span></div>`).join('');
+    cal.resultsSummary.hidden = false;
 }
 async function calSelectRun(id) {
     const run = calRuns.find(r => r.id === id); if (!run) return;
     cal.resultsTable.querySelectorAll('tbody tr').forEach(tr => {
         tr.style.background = Number(tr.dataset.id) === id ? 'rgba(66, 165, 245, 0.25)' : '';
     });
-    const params = Object.fromEntries(Object.entries(run).filter(([k]) => !['id', 'status', 'n', ...CAL_METRICS].includes(k)));
+    const params = Object.fromEntries(Object.entries(run).filter(([k]) => !['id', 'status', 'n', 'source', ...CAL_METRICS].includes(k)));
     calSelected = { id, params, metrics: Object.fromEntries(CAL_METRICS.map(m => [m, run[m]])) };
     cal.validInfo.textContent = `Selected set: run ${id} (${CAL_METRICS.map(m => `${m} = ${calFmt(run[m])}`).join(', ')}).`;
     if (run.status !== 'ok') return;
@@ -442,6 +465,42 @@ async function calLoadObsInfo(base) {
         const res = await jsonLoader('wflow_calib_obs_info', { ...base, exclude });
         calRenderObs(res.status === 'ok' ? res.content : null);
     } catch (e) { calRenderObs(null); }
+}
+
+// Fill tiles 1 (excluded periods), 3 and 4 again from calibration/settings.json (saved at every start)
+async function calRestoreSettings(base) {
+    let s = null;
+    try {
+        const res = await jsonLoader('wflow_calib_settings', base);
+        s = res.status === 'ok' ? res.content : null;
+    } catch (e) { console.warn('calibration settings', e); }
+    if (!s) {                                            // no calibration yet: do not keep the values of another scenario
+        cal.exclude.value = ''; cal.warmupStart.value = ''; cal.start.value = ''; cal.end.value = '';
+        calResetParams(); return;
+    }
+    const setText = (input, v) => { input.value = (v === undefined || v === null) ? '' : String(v); };
+    const setSelect = (input, v) => {
+        if (v !== undefined && v !== null && [...input.options].some(o => o.value === String(v))) input.value = String(v);
+    };
+    cal.exclude.value = Array.isArray(s.exclude) ? s.exclude.map(p => p.join(', ')).join('\n') : '';
+    setText(cal.warmupStart, s.warmup_start); setText(cal.start, s.calib_start); setText(cal.end, s.calib_end);
+    if (s.n_samples != null) setText(cal.samples, s.n_samples);
+    if (s.parallel != null) setText(cal.parallel, s.parallel);
+    if (s.seed != null) setText(cal.seed, s.seed);
+    setSelect(cal.objective, s.objective); setSelect(cal.freq, s.freq); setSelect(cal.timestep, s.timestep);
+    // parameters: [[name, lower, upper, scale], ...] of the ticked rows; the other default rows stay unticked
+    if (Array.isArray(s.params) && s.params.length) {
+        calResetParams();
+        const saved = new Map(s.params.map(p => [p[0], p]));
+        for (const tr of [...cal.paramTable.tBodies[0].rows]) {
+            const p = saved.get(tr.dataset.name);
+            tr.querySelector('.cal-use').checked = !!p;
+            if (!p) continue;
+            tr.querySelector('.cal-lower').value = p[1]; tr.querySelector('.cal-upper').value = p[2];
+            tr.querySelector('.cal-scale').value = p[3] || 'linear'; saved.delete(tr.dataset.name);
+        }
+        for (const [name, lo, hi, scale] of saved.values()) calAddParamRow(name, lo, hi, scale || 'linear', true);
+    }
 }
 
 // event handlers
@@ -566,9 +625,10 @@ function calibrationManager() {
         const base = { projectName: currentProject, flowName };
         calMap.loadedFor = null; cal.gaugeInfo.textContent = 'Gauge not set.';
         if (calMap.map && calMap.div.offsetParent) calLoadRiverMap(true);
-        calLoadObsInfo(base); const info = await jsonLoader('wflow_calib_status', base);
-        if (info.status === 'running') calPoll();
-        else if (info.status && info.status !== 'idle') { calSetStatus(info); calTailLog(base, info.kind).catch(() => {}); }
+        await calRestoreSettings(base);                 // tiles 1, 3, 4 first: the excluded periods are used by the summary
+        calLoadObsInfo(base); calResetRunDisplay();
+        const info = await jsonLoader('wflow_calib_status', base);
+        if (info.status === 'running') calPoll();         // only a job that is still running is shown again
     });
 }
 
@@ -613,7 +673,7 @@ async function calLoadRiverMap(force = false) {
     calMap.map.fitBounds(net.bounds, { padding: [10, 10] });
     if (net.gauge && net.gauge.lat != null) {
         cal.gaugeLat.value = net.gauge.gauge_lat ?? ''; cal.gaugeLon.value = net.gauge.gauge_lon ?? '';
-        calShowGauge(net.gauge);
+        cal.gaugeArea.value = net.gauge.observed_area_km2 ?? ''; calShowGauge(net.gauge);
     } else {
         cal.gaugeInfo.textContent = `Gauge not set. ${net.shown} river cells shown` +
             (net.min_area_km2 != null ? ` (of ${net.total}; upstream area ≥ ${net.min_area_km2} km²)` : '') + '.';

@@ -19,7 +19,7 @@ const WEATHER_SOURCES = {
         needsKey: false, minDate: '2012-09-01', label: 'MET Nordic analysis (MET Norway)',
         link: 'https://github.com/metno/NWPdocs/wiki/MET-Nordic-dataset',
         note: '1 km hourly analysis for the Nordic countries, 2012-09 → today, no API key, no queue. ' +
-            'One file per hour is read, so long periods take a while (an interrupted download resumes where it stopped).'
+            'One file per hour is read, so long periods take a while (an interrupted download resumes where it Model Execution).'
     },
     'era5-timeseries': {
         needsKey: true, minDate: '1940-01-01', label: 'ERA5 hourly time series (CDS)',

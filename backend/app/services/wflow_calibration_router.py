@@ -34,6 +34,14 @@ def _busy(key: str):
     info = sim_state.lookup(processes, "wflow_calibration", key)
     return info if info and info.get("status") == "running" else None
 
+def _read_settings(model_dir: str) -> dict:
+    """calibration/settings.json, or {} (missing or unreadable). Never writes."""
+    path = os.path.join(wc.cal_dir(model_dir), SETTINGS)
+    if not os.path.isfile(path): return {}
+    try:
+        with open(path, encoding="utf-8") as f: return json.load(f)
+    except (OSError, ValueError): return {}
+
 def _settings(model_dir: str, body: dict) -> dict:
     """Settings sent by the client, saved next to the results (reused by optimisation / validation)."""
     path = os.path.join(wc.cal_dir(model_dir), SETTINGS)
@@ -126,14 +134,25 @@ def wflow_calib_gauge(request: Request, body: dict = Depends(functions.json_body
 
 @router.post("/wflow_calib_river_map")
 def wflow_calib_river_map(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
-    """River cells (lat, lon, upstream area) and extent of the model, plus the saved gauge, for the gauge map."""
+    """River cells (lat, lon, upstream area) and extent of the model, plus the saved gauge, for the gauge map.
+    Read only: settings.json is read, never written (also for read-only projects)."""
     try:
         model_dir, _, err = _model_dir(request, body, user, write=False)
         if err: return err
         net = wc.river_network(model_dir, int(body.get("maxCells", 15000)))
-        net["gauge"] = _settings(model_dir, {}).get("gauge") if os.path.isfile(os.path.join(wc.cal_dir(model_dir), SETTINGS)) else None
-        return JSONResponse({"status": "ok", "content": net})
+        net["gauge"] = _read_settings(model_dir).get("gauge")
+        return JSONResponse({"status": "ok", "content": _clean(net)})
     except Exception as e: functions.error("/wflow_calib_river_map", e)
+
+@router.post("/wflow_calib_settings")
+def wflow_calib_settings(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
+    """Saved calibration settings (calibration/settings.json) to fill the form again when the scenario is opened."""
+    try:
+        model_dir, _, err = _model_dir(request, body, user, write=False)
+        if err: return err
+        s = _read_settings(model_dir); s.pop("observed", None)          # server path: not for the client
+        return JSONResponse({"status": "ok", "content": _clean(s)} if s else {"status": "empty"})
+    except Exception as e: functions.error("/wflow_calib_settings", e)
 
 @router.post("/wflow_calib_start", dependencies=[Depends(functions.require_sim_slot)])
 def wflow_calib_start(request: Request, body: dict = Depends(functions.json_body), user=Depends(functions.basic_auth)):
@@ -170,7 +189,7 @@ def wflow_calib_optimize(request: Request, body: dict = Depends(functions.json_b
                 wc.surrogate(processes, key, model_dir)
                 if processes[key]["status"] == "finished":
                     processes[key]["status"] = "running"
-                    wc.optimize_surrogate(processes, key, model_dir, s.get("objective", "KGE"), int(body.get("nTrials", 2000)))
+                    wc.optimize_surrogate(processes, key, model_dir, user, s, int(body.get("nTrials", 2000)))
             _start(f"wflow-sur-{key}", chain, job=(user, "wflow-calibration", key))
         else:
             _start(f"wflow-opt-{key}", wc.optimize_direct, processes, key, model_dir, user, s,
@@ -246,7 +265,7 @@ def wflow_calib_save(request: Request, body: dict = Depends(functions.json_body)
         if not params: return JSONResponse({"status": "error", "message": "No parameters to save."})
         wc.save_calibrated(model_dir, params, body.get("metrics"), body.get("note", ""))
         return JSONResponse({"status": "ok", "message": "Calibrated parameters saved in wflow_sbm.toml.\n"
-            "Use 'Run Calibrated Model' to update the model results ('Run Wflow Model' in Model Execution "
+            "Use 'Run Calibrated Model' to update the model results ('Run Wflow Model' in 'Model Execution' "
             "rebuilds the model with HydroMT and starts again from uncalibrated parameters)."})
     except Exception as e: functions.error("/wflow_calib_save", e)
 
