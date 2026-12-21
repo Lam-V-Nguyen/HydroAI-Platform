@@ -164,12 +164,28 @@ def sanitize_dataset(ds, comp, mask=None, logger=None, apply_mask=True):
             logger.warning(f"{comp}: not masked – {s}.")
     return ds
 
+def fix_fill_values(ds, mask, logger=None, fill=-9999.0):
+    """HydroMT keeps the nodata of a mapping table as the map's _FillValue (river_manning_n: 0.03, LAI: 0.0).
+    Those are real values too, and Wflow.jl reads every cell equal to _FillValue as missing ('arrays contains
+    missing values'). Give such maps a fill value that is never a real value; inside the basin the values stay."""
+    fixed = []
+    for name, da in list(ds.data_vars.items()):
+        if not np.issubdtype(da.dtype, np.floating): continue
+        nd = da.raster.nodata
+        if nd is None or np.isnan(nd) or nd <= -999: continue
+        keep = (da != nd) | (mask if mask is not None else True)       # outside the basin: old nodata -> fill
+        new = da.where(keep).fillna(fill)
+        new.encoding.pop("_FillValue", None); new.raster.set_nodata(fill)
+        ds[name] = new; fixed.append(f"{name} ({nd:g})")
+    if fixed and logger: logger.info(f"staticmaps: fill value set to {fill:g} for {', '.join(fixed)}.")
+
 def sanitize_model(model, logger, mask_forcing=True, mask_states=True):
     comps = {}
     for comp in ("staticmaps", "forcing", "states"):
         ds = getattr(getattr(model, comp, None), "data", None)
         if isinstance(ds, xr.Dataset): comps[comp] = ds
     mask = _get_mask(comps.get("staticmaps"))
+    if "staticmaps" in comps: fix_fill_values(comps["staticmaps"], mask, logger)
     if mask is None and logger:
         logger.warning("No basin mask in static maps – masking skipped.")
     for comp, ds in comps.items():
@@ -284,3 +300,12 @@ def estimate_output_gb(model, variables, steps, n_soil_layers=None):
         active += k * (n_river if name.startswith("river_") else n_active)
     b = steps * 4 / 1e9
     return {"full": full * b, "active": active * b, "cells": ny * nx, "active_cells": n_active, "river_cells": n_river}
+
+def forcing_size_gb(model, start, end, step) -> float | None:
+    """Size (GB, float32) of ONE forcing variable on the model grid - HydroMT holds it in memory at once."""
+    try: grid = model.staticmaps.data
+    except Exception: grid = getattr(model, "grid", None)
+    if grid is None: return None
+    ny, nx = grid.raster.shape
+    n_steps = int((pd.Timestamp(end) - pd.Timestamp(start)).total_seconds() // int(step)) + 1
+    return n_steps * ny * nx * 4 / 1024**3

@@ -19,7 +19,7 @@ const WEATHER_SOURCES = {
         needsKey: false, minDate: '2012-09-01', label: 'MET Nordic analysis (MET Norway)',
         link: 'https://github.com/metno/NWPdocs/wiki/MET-Nordic-dataset',
         note: '1 km hourly analysis for the Nordic countries, 2012-09 → today, no API key, no queue. ' +
-            'One file per hour is read, so long periods take a while (an interrupted download resumes where it stopped).'
+            'One file per hour is read, so long periods take a while (an interrupted download resumes where it Model Execution).'
     },
     'era5-timeseries': {
         needsKey: true, minDate: '1940-01-01', label: 'ERA5 hourly time series (CDS)',
@@ -871,12 +871,12 @@ function weatherManager() {
         } catch (error) { alert(error.message); return; }
     });
     obj.cancelWeatherBtn.addEventListener('click', async () => {
-        if (!confirm('Cancel the ERA5 download?')) return;
+        if (!confirm('Cancel the download?')) return;
         obj.cancelWeatherBtn.disabled = true; obj.cancelWeatherBtn.textContent = 'Cancelling...';
         try {
             const res = await jsonLoader('cancel_download_era5', { projectName: currentProject, key: keyChecker });
             if (res.status === 'idle') setFlowRunning(false); 
-            obj.cancelWeatherBtn.style.display = 'none'; alert('ERA5 download cancelled.');
+            obj.cancelWeatherBtn.style.display = 'none'; alert('Download cancelled.');
         } catch (error) { obj.cancelWeatherBtn.disabled = false; alert(error.message || error); }
     });
 }
