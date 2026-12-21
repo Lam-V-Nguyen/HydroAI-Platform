@@ -207,18 +207,24 @@ async function wflowmanager(map, meta, flowName, opts = {}){
         const t0 = tms[0], t1 = tms[tms.length - 1]; obj.months.innerHTML = "";
         const tz = resolveTimeZone(), spans = [];
         const fmt = new Intl.DateTimeFormat("en-GB", { timeZone: tz, month: "numeric", year: "numeric" });
+        // At most MAX_TICKS labels: the step grows with the period (months, then years) and labels sit on
+        // "round" months (Jan/Apr/Jul/Oct for 3 months, January for years)
+        const MAX_TICKS = 6;
+        const idx = (t) => new Date(t).getUTCFullYear() * 12 + new Date(t).getUTCMonth();
+        const addMonths = (t, k) => { const d = new Date(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + k, 1); };
+        const nMonths = idx(t1) - idx(t0) + 1;
+        const step = [1, 2, 3, 4, 6, 12, 24, 36, 60, 120].find((s) => Math.ceil(nMonths / s) <= MAX_TICKS)
+            ?? 12 * Math.ceil(nMonths / MAX_TICKS / 12);
         let cur = Date.UTC(new Date(t0).getUTCFullYear(), new Date(t0).getUTCMonth(), 1);
-        while (cur <= t1) {
-            if (cur >= t0) { 
-                const sp = document.createElement("span");
-                sp.style.left = `${((cur - t0) / Math.max(1, t1 - t0)) * 100}%`;
-                const parts = fmt.formatToParts(new Date(cur));
-                const mo = parts.find((x) => x.type === "month")?.value;
-                const yr = parts.find((x) => x.type === "year")?.value;
-                sp.textContent = `month ${mo}/${yr}`;
-                obj.months.appendChild(sp); spans.push(sp);
-            }
-            const d = new Date(cur); cur = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
+        while (cur < t0 || idx(cur) % step) cur = addMonths(cur, 1);
+        for (; cur <= t1; cur = addMonths(cur, step)) {
+            const sp = document.createElement("span");
+            sp.style.left = `${((cur - t0) / Math.max(1, t1 - t0)) * 100}%`;
+            const parts = fmt.formatToParts(new Date(cur));
+            const mo = parts.find((x) => x.type === "month")?.value;
+            const yr = parts.find((x) => x.type === "year")?.value;
+            sp.textContent = step >= 12 ? yr : `month ${mo}/${yr}`;
+            obj.months.appendChild(sp); spans.push(sp);
         }
         if (!obj.months.children.length) { 
             const sp = document.createElement("span"); sp.style.left = "0"; 

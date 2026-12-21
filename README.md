@@ -29,13 +29,14 @@ End-user documentation: **Help → User Manual** in the application (`frontend/s
 11. [Security and incident response](#security-and-incident-response)
 12. [Using the dashboard](#using-the-dashboard)
 13. [Map layers: Flow movement and Wflow results](#map-layers-flow-movement-and-wflow-results)
-14. [Data model and file layout](#data-model-and-file-layout)
-15. [API reference](#api-reference)
-16. [Thresholds and alerts](#thresholds-and-alerts)
-17. [Extending the platform](#extending-the-platform)
-18. [Troubleshooting](#troubleshooting)
-19. [Changelog](#changelog)
-20. [Contributing](#contributing)
+14. [Model calibration](#model-calibration)
+15. [Data model and file layout](#data-model-and-file-layout)
+16. [API reference](#api-reference)
+17. [Thresholds and alerts](#thresholds-and-alerts)
+18. [Extending the platform](#extending-the-platform)
+19. [Troubleshooting](#troubleshooting)
+20. [Changelog](#changelog)
+21. [Contributing](#contributing)
 
 ---
 
@@ -70,10 +71,23 @@ from `frontend/src/services/toolRegistry.js`:
 |---|---|
 | Data Download | Data Download (MET Frost, NVE HydAPI, Regnbyge.no, Copernicus ERA5, Open-Meteo / MET Nordic) |
 | Hydrodynamics (HYD) | Grid Generation, Data Preparation (HYD), Create HYD Scenario, Run HYD Scenario |
-| Model Calibration | Model Calibration (baseline, parameter iterations, Gaussian-process surrogate + Optuna, comparison) |
+| Model Calibration | Model Calibration of the HYD model against temperature profiles (initial check, baseline, parallel parameter runs, observation quality control, Gaussian-process surrogate + Optuna, comparison with observations) |
 | Water Quality (WAQ) | Create WAQ Scenario, Run WAQ Scenario |
 | Visualization | Visualization (time series, thermocline, simulation summary, station plots, particle movement) |
-| Flow Estimation | Data Preparation (Wflow), Run Flow Model, Flow Estimation |
+| Flow Estimation | Data Preparation (Wflow), Run Flow Model (build and run Wflow; **Calibration** tab against observed discharge), Flow Estimation |
+
+### Model calibration
+
+- **HYD (Delft3D FM) calibration** against measured temperature profiles: checks of the initial conditions,
+  MDU overrides, a baseline run, a Latin hypercube batch run in parallel on the solver core pool,
+  quality control of the observations, a Gaussian-process surrogate optimised with Optuna, and a comparison
+  of the original and calibrated scenarios with the observations.
+- **Wflow calibration** against observed river discharge (Run Flow Model → *Calibration*): gauge snapping,
+  warm-up state, Latin hypercube batch, *Gaussian Process + TPE* or *TPE on Wflow* optimisation, validation
+  on an independent period, before / after comparison, and a run of the model with the saved parameters.
+  Optional daily runs make the calibration of hourly models about 24 times faster.
+
+See [Model calibration](#model-calibration).
 
 ### Multi-user operation
 
@@ -600,6 +614,78 @@ wet cells, sub-steps of at most half a cell, respawn in wet cells only (lifetime
 
 ---
 
+## Model calibration
+
+Both calibrations follow the same idea: sample the parameter space with real model runs, fit or search for
+the best set, check it on data that was not used for fitting, and only then write it into the model.
+Step-by-step instructions for users are in the User Manual (sections 6 and 8.4).
+
+### HYD calibration (temperature)
+
+Tool: **Model Calibration** (`calibration.html`, `calibration_router.py`, `calibration_functions.py`).
+
+| Step | What it does |
+|---|---|
+| Initial check | Compares the MDU (`InitialTemperature`, period, layers) with the first observed profile and suggests overrides (`INIT_TEMP_TOL`). |
+| Overrides | MDU keys applied to every calibration run (`calibration/base_overrides.json`). |
+| Baseline | One run with the overrides; evaluated per depth (RMSE, bias). |
+| Iterations | Latin hypercube samples of the selected MDU keys (`Key`, `Key_factor`, `Key[i]`). |
+| Run simulations | All scenarios, several at a time (`default_parallel_config`, cores leased from `cpu_slots`). A lock file and a status file in `calibration/` let any worker report progress, attach to a running batch after a reload, and stop orphaned solvers. |
+| Summary | Simulated vs. observed temperature per depth; weighted RMSE / R² / MAE per scenario. |
+| Surrogate + Optuna | Gaussian-process model of the summary, searched with TPE; *Save scenario* writes the best set into a new HYD scenario. |
+| Comparison | Original and calibrated scenario against the observations, one chart per depth and a parity plot. |
+
+**Observation quality control** (`qc_observations`, constants `QC_*` in `constants.py`): values outside
+`QC_TEMP_RANGE`, isolated vertical spikes in a profile, and values that differ from the same depth in the
+nearest other casts (`QC_REF_PROFILES`, `QC_REF_MAX_GAP`) unless the value can be explained by a vertical
+displacement of the water column (`QC_MAX_DISPLACEMENT`). Removed values are written to
+`calibration/obs_qc_removed.csv`, opened in a new browser tab and drawn as grey × in the comparison. The
+comparison also flags isolated jumps in the compared depth series (`series_outliers`, `QC_SERIES_WINDOW`).
+The 50 scenario runs do not have to be repeated after a change of the QC: run *Summarize* → *Surrogate* →
+*Optimization* again.
+
+### Wflow calibration (discharge)
+
+Tool: **Run Flow Model → Calibration** (`flowModel.html`, `flowModel.js`, `wflow_calibration_router.py`,
+`wflow_calibration.py`). Every run is a real Wflow run of the scenario's model, so the model must be built
+over the warm-up, calibration and validation periods first.
+
+| Panel | What it does |
+|---|---|
+| 1. Observed Discharge | CSV upload (time + discharge, UTC). Quality control (`qc_discharge`): missing, negative, flat-line (> 72 equal values) and excluded periods; summary statistics and a table of the values not used. |
+| 2. Gauge | Snaps the gauge to a river cell of the model, using the catchment area when given. |
+| 3. Periods and Objective | Warm-up, calibration period, objective (KGE, NSE, log-NSE, \|PBIAS\|), *Compare at* (daily means or model step), *Run step* (model step or daily), samples, parallel runs. |
+| 4. Calibration Parameters | Wflow standard names as `Key`, `Key_factor`, `Key[i]`, with optional `forcing:` / `cyclic:` prefix. |
+| 5. Run | *Start Calibration (LHS)*: warm-up once, then one run per sample from the warm state. *Start Optimization*: *Gaussian Process + TPE* (surrogate) or *TPE on Wflow*; the best set is run once more with Wflow and added to the results (run 10000+, column `source`). Live log of the job. |
+| 6. Results | Table of all runs and the hydrograph of the selected run. |
+| 7. Validation and Save | Cold-start run of the selected set on an independent period; *Save Calibrated Parameters* writes them into `wflow_sbm.toml` (original kept as `wflow_sbm.uncalibrated.toml`); *Run Calibrated Model* runs the model with them without rebuilding it. |
+| 8. Before / After | Original and calibrated parameters over the same period at the model time step; metrics per period and five plots. |
+
+Notes for developers:
+
+- **Daily runs** (`run_step`, `aggregated_forcing`): precipitation and PET are summed and temperature is
+  averaged into `calibration/forcing_86400s.nc`. Parameters need no change; the comparison (panel 8) always
+  runs at the model step to check the transfer.
+- **Logs**: the job logs (`calibration.log`, `optimization.log`, `surrogate.log`, `comparison.log`,
+  `model_run.log`) contain one line per run; the solver output of each run is in `runs/<id>/wflow.log`
+  (`run_logged`). The client reads them with `/wflow_calib_log`.
+- **Settings** of the form are saved in `calibration/settings.json` at every start and filled in again when
+  the scenario is opened (`/wflow_calib_settings`).
+- **Rebuilding the model** (*Run Wflow Model*) moves `wflow_model/calibration/` to
+  `flows/<flow>/calibration_archive/<time>/` and restores only the inputs (settings, observations, saved
+  parameters). *Run Calibrated Model* writes the saved parameters into a rebuilt model again.
+
+### Wflow model size
+
+`wflow_run` builds the model grid at least `WFLOW_MIN_RES` (100 m) wide, as a whole multiple of the DEM
+cell, and stops before HydroMT builds a forcing larger than `WFLOW_MAX_FORCING_GB` per variable (both in
+`constants.py`). At a 20 m DEM resolution and 20 years of hourly forcing HydroMT would otherwise need more than
+100 GB of memory. `wflow_config.fix_fill_values` gives every static map a fill value that is never a real
+value: HydroMT keeps the nodata of a mapping table (e.g. 0.03 for `river_manning_n`), and Wflow.jl reads every
+cell equal to it as missing.
+
+---
+
 ## Data model and file layout
 
 ```
@@ -615,12 +701,28 @@ backend/projects/<user>/<project>/
 │  ├─ config/config.json         active WAQ scenario, …
 │  ├─ config/layers_hyd.json     {"-1": "Average", "0": "Depth: -0.5 m (surface)", …}
 │  └─ movement/                  meta.json · frames.npy (T,3,Nv int16: u,v,depth) · mask.npy
-├─ calibration/                   observations, overrides, baseline/, scenarios/<i>/, logs, Optuna results
+├─ calibration/                   HYD calibration: base_overrides.json, baseline/, scenarios/<i>/, summary/,
+│                                 calibration_summary.csv, obs_qc_removed.csv, model/ (surrogate), logs/,
+│                                 run lock and status files
 ├─ flows/<flow>/                  Wflow scenario: dem, hydro/, catchment/, forcing/, config.yml
+│  ├─ calibration_archive/<time>/ Wflow calibration of a previous build of the model
 │  └─ wflow_model/
+│     ├─ wflow_sbm.toml          model configuration (calibrated after Save)
+│     ├─ wflow_sbm.uncalibrated.toml  original configuration (after the first Save)
 │     ├─ run_default/output.nc   Wflow output
-│     └─ viewer/                 meta.json · mask.npy · rivers.geojson · {kind}_{var}.npy ·
-│                                stats_{var}.npz · velocity.npy (T,2,Nv float16: u,v)
+│     ├─ viewer/                 meta.json · mask.npy · rivers.geojson · {kind}_{var}.npy ·
+│     │                          stats_{var}.npz · velocity.npy (T,2,Nv float16: u,v)
+│     └─ calibration/            Wflow calibration
+│        ├─ settings.json        form settings, gauge
+│        ├─ observed.csv · observations_removed.csv
+│        ├─ warmup/              warm-up run, outstates.nc (start state of every run)
+│        ├─ runs/<id>/           one folder per run (TOML, output.csv, wflow.log)
+│        ├─ results_all.csv      parameters + KGE, NSE, logNSE, PBIAS of every run
+│        ├─ calibration_summary.csv · parameters.json · model/ (surrogate) · optuna_*.csv
+│        ├─ best_optimization.json · calibrated.json
+│        ├─ validation/ · comparison/ · comparison.json
+│        ├─ forcing_86400s.nc    daily forcing (Run step = Daily)
+│        └─ *.log                job logs
 └─ GIS/*.geojson                  extra context layers (shown automatically)
 ```
 
@@ -685,6 +787,29 @@ Body: `{"projectName", "end", "period": "1d|7d|30d|90d|all", …}`.
 | `GET /dashboard/wflow3d/{terrain,scene}`, `GET /dashboard/wflow3d/series/{river_id}` | *Wflow 3D* layer: elevation, outlet hydrograph and rainfall, time series at a river cell |
 
 Binary responses are gzip-compressed when accepted; their URLs carry `v=<cache version>`.
+
+### Wflow calibration (`wflow_calibration_router.py`)
+
+Body: `{"projectName", "flowName", …}`. Routes that start Wflow runs take a simulation slot
+(`require_sim_slot`); long jobs run in their own thread and report through `/wflow_calib_status`.
+
+| Method & path | Description |
+|---|---|
+| `POST /wflow_calib_parameters` | Parameters of the model (suggestions for panel 4) |
+| `POST /wflow_calib_obs_upload` (form) | Upload observed discharge → summary and values not used |
+| `POST /wflow_calib_obs_info` | Summary of the uploaded observations (with `exclude`) |
+| `POST /wflow_calib_gauge` | Snap the gauge to a river cell |
+| `POST /wflow_calib_river_map` | River cells, extent and saved gauge (read only) |
+| `POST /wflow_calib_settings` | Saved settings (`settings.json`) |
+| `POST /wflow_calib_start` | Warm-up + Latin hypercube batch |
+| `POST /wflow_calib_optimize` | `mode`: `surrogate` (GP + TPE) or `direct` (TPE on Wflow), `nTrials` |
+| `POST /wflow_calib_status`, `POST /wflow_calib_stop` | Status of the running job, stop request |
+| `POST /wflow_calib_log` | New lines of a job log (`kind`, `offset`) |
+| `POST /wflow_calib_results` | All runs; with `run`: observed and simulated hydrograph |
+| `POST /wflow_calib_validate` | Score a parameter set on a validation period |
+| `POST /wflow_calib_save` | Write a parameter set into `wflow_sbm.toml` |
+| `POST /wflow_calib_run_model` | Run the model with the saved parameters (no rebuild) |
+| `POST /wflow_calib_compare`, `POST /wflow_calib_compare_load` | Before / after comparison, last comparison |
 
 The modelling tools use further routers (`data`, `grid`, `hyd`, `waq`, `sim`, `calibration`, `flow`,
 `movement`, `process`, `project`). See `/docs` in development.
@@ -828,6 +953,13 @@ router there requires a signed-in user). If the route only reads results, add it
 | Grid Generation shows no lakes | `backend/src/lakes_database.zip` is missing. |
 | Lake list is outdated after replacing the shapefiles | Delete `backend/data/lakes_cache/`; it is rebuilt on the next request. |
 | Runs stay *waiting* | All solver cores or the user's job slots are busy (`SOLVER_CORE_BUDGET`, `MAX_JOBS_PER_USER`). |
+| Wflow: *Unable to allocate … GiB* while preparing the model | Model grid too fine or period too long. The grid is now at least `WFLOW_MIN_RES`; otherwise shorten the period or use a daily time step. |
+| Wflow: *arrays contains missing values* | A static map whose real values equal its fill value (e.g. `river_manning_n` = 0.03). Fixed by `wflow_config.fix_fill_values`; rebuild the model. |
+| Wflow calibration runs fail at once | Read `calibration/runs/<id>/wflow.log`; the forcing of the model usually does not cover the warm-up, calibration or validation period (rebuild the model over the whole period). |
+| Wflow optimisation: *No warm state* / *No trial completed* | Run *Start Calibration (LHS)* first, and again after changing *Run step*; see `optimization.log`. |
+| Wflow calibration results table is empty | No batch has run on the current build of the model; older results are in `flows/<flow>/calibration_archive/`. |
+| Calibrated Wflow parameters lost | *Run Wflow Model* rebuilds the model; use *Run Calibrated Model* (panel 7) to write and run the saved parameters. |
+| HYD calibration: *still running* after a restart | Solvers of a run whose server process is gone; confirm the dialog to stop them, then resume. |
 | Extra layer greyed out | Hover it to see the reason (no HYD map with `ucx/ucy`, non-WGS84 grid, no Wflow output). |
 | No particles visible | Open ⚙ and read the status line; for Wflow, run **Force rebuild** once. |
 | Profile returns *empty* | The station is not in the selected source, or the WAQ his file has no layers. |
@@ -876,7 +1008,20 @@ router there requires a signed-in user). If the route only reads results, add it
   - Login lockout per account **and** IP; rate limits on password reset and access requests;
     self-registration off by default in production.
   - README sections *Backup and restore* and *Security and incident response*.
-- **Docs**: README rewritten for the current structure; user manual updated.
+- **Wflow calibration** (Run Flow Model → *Calibration*): observed discharge with quality control and
+  summary, gauge snapping, warm-up state, Latin hypercube batch, *Gaussian Process + TPE* and *TPE on Wflow*
+  with a Wflow check of the best set, validation, saving, *Run Calibrated Model*, before / after comparison,
+  daily runs for hourly models, live job logs, settings restored on opening, calibration kept when the model
+  is rebuilt; `datetime.utcnow()` (deprecated) replaced by `datetime.now(timezone.utc)`.
+- **Wflow model building**: minimum model resolution (`WFLOW_MIN_RES`), forcing size check
+  (`WFLOW_MAX_FORCING_GB`), fill values that are never real values (`fix_fill_values`).
+- **HYD calibration**: parallel scenario runs with ordered launch and a solver thread setting; one
+  calibration log; lock and status files (attach after reload, stop orphaned solvers); observation quality
+  control with removed values in a new tab; comparison of original and calibrated scenarios with outliers
+  shown.
+- **Dashboard**: context layers (lake, catchment, rivers, bathymetry) and base layers greyed out with a reason
+  until their data exists; WAQ map face order fixed; time slider no longer jumps back after a drag.
+- **Docs**: README rewritten for the current structure; user manual updated (section 8.4: Wflow calibration).
 
 ### Dashboard UI v2: layer settings and particles (2026-11)
 
