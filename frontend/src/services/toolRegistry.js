@@ -54,7 +54,7 @@ export const TOOL_GROUPS = [
 ];
 
 export const HELP_ITEMS = [
-    { id: 'help-docs', title: 'User Manual', type: 'pdf', url: 'QuickManual.pdf', icon: 'book' },
+    { id: 'help-docs', title: 'User Manual', type: 'pdf', url: 'HydroAI_Manual.pdf', icon: 'book' },
     { id: 'about', title: 'About', url: '/src_frontend/htmls/about.html', w: 12, h: 8, icon: 'info' },
 ];
 
